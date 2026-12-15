@@ -1,0 +1,20 @@
+{
+  "name": "@gde/api-client",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@gde/contracts": "workspace:*",
+    "hono": "catalog:"
+  },
+  "devDependencies": {
+    "@gde/api": "workspace:*",
+    "ai": "7.1.5",
+    "typescript": "catalog:",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,145 @@
+name: Test, deploy, and build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.29.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: bash deploy/deploy.test.sh
+
+  images:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and publish images
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image_repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          api_image="$image_repository-api:$GITHUB_SHA"
+          web_image="$image_repository-web:$GITHUB_SHA"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build --build-arg GIT_SHA="$GITHUB_SHA" -f apps/api/Dockerfile -t "$api_image" .
+          docker build -f apps/web/Dockerfile -t "$web_image" .
+          docker push "$api_image"
+          docker push "$web_image"
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Deploy to VPS
+        run: ./deploy/deploy.sh
+        env:
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOMAIN: ${{ vars.DOMAIN }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_VISION_MODEL: ${{ vars.LLM_VISION_MODEL }}
+          LLM_TEXT_MODEL: ${{ vars.LLM_TEXT_MODEL }}
+          PHOTO_STORAGE_WARNING_BYTES: ${{ vars.PHOTO_STORAGE_WARNING_BYTES }}
+          APP_ACCESS_TOKEN: ${{ secrets.APP_ACCESS_TOKEN }}
+
+  apk:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.29.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Add Android build tools to PATH
+        run: |
+          set -euo pipefail
+          android_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -d "$android_sdk/build-tools"
+          apksigner_dir="$(find "$android_sdk/build-tools" -mindepth 1 -maxdepth 1 -type d -print | sort -V | tail -n 1)"
+          test -x "$apksigner_dir/apksigner"
+          printf '%s\n' "$apksigner_dir" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - name: Decode Android signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/gde-release.keystore"
+          chmod 600 "$RUNNER_TEMP/gde-release.keystore"
+      - name: Build signed release APK
+        working-directory: apps/mobile
+        env:
+          DOMAIN: ${{ vars.DOMAIN }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEYSTORE_PATH: ${{ runner.temp }}/gde-release.keystore
+        run: |
+          set -euo pipefail
+          test -n "$DOMAIN"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          export NUXT_PUBLIC_API_BASE="https://$DOMAIN"
+          pnpm build:android
+          pnpm exec cap build android \
+            --androidreleasetype APK \
+            --signing-type apksigner \
+            --keystorepath "$KEYSTORE_PATH" \
+            --keystorepass "$ANDROID_KEYSTORE_PASSWORD" \
+            --keystorealias gde-lezhit \
+            --keystorealiaspass "$ANDROID_KEYSTORE_PASSWORD"
+      - name: Verify signed APK
+        working-directory: apps/mobile
+        run: |
+          set -euo pipefail
+          apk_path=android/app/build/outputs/apk/release/app-release-signed.apk
+          test -f "$apk_path"
+          apksigner verify --verbose "$apk_path"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gde-lezhit-${{ github.sha }}.apk
+          path: apps/mobile/android/app/build/outputs/apk/release/app-release-signed.apk
+          if-no-files-found: error
+          retention-days: 30

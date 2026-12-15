@@ -1,0 +1,14 @@
+packages:
+  - apps/*
+  - packages/*
+
+catalog:
+  hono: 5.0.3
+  nuxt: 4.7.1
+  typescript: 5.9.3
+  zod: 4.6.7
+
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
+  vue-demi: true

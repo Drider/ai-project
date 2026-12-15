@@ -1,0 +1,59 @@
+export interface AppEnv {
+  llmBaseURL: string
+  llmApiKey: string
+  llmVisionModel: string
+  llmTextModel: string
+  appAccessToken: string
+  dataDir: string
+  port: number
+  corsOrigins: string[]
+  gitSha: string
+  photoStorageWarningBytes: number
+}
+
+function required(source: NodeJS.ProcessEnv, name: string): string {
+  const value = source[name]?.trim()
+  if (!value) throw new Error(`Не задана переменная ${name}.`)
+  return value
+}
+
+function positiveInteger(source: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const value = source[name]
+  if (value === undefined || value === '') return fallback
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) throw new Error(`Некорректная переменная ${name}.`)
+  return parsed
+}
+
+export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
+  const llmBaseURL = required(source, 'LLM_BASE_URL')
+  try {
+    new URL(llmBaseURL)
+  } catch {
+    throw new Error('Некорректная переменная LLM_BASE_URL.')
+  }
+
+  const appAccessToken = required(source, 'APP_ACCESS_TOKEN')
+  if (appAccessToken.length < 32) throw new Error('Переменная APP_ACCESS_TOKEN должна содержать не менее 32 символов.')
+  if (!/^[A-Za-z0-9._~+\/-]+=*$/u.test(appAccessToken)) {
+    throw new Error('Переменная APP_ACCESS_TOKEN должна быть допустимым Bearer-токеном.')
+  }
+
+  const corsOrigins = (source.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+
+  return {
+    llmBaseURL,
+    llmApiKey: required(source, 'LLM_API_KEY'),
+    llmVisionModel: required(source, 'LLM_VISION_MODEL'),
+    llmTextModel: required(source, 'LLM_TEXT_MODEL'),
+    appAccessToken,
+    dataDir: source.DATA_DIR?.trim() || './data',
+    port: positiveInteger(source, 'PORT', 3000),
+    corsOrigins,
+    gitSha: source.GIT_SHA?.trim() || 'dev',
+    photoStorageWarningBytes: positiveInteger(source, 'PHOTO_STORAGE_WARNING_BYTES', 8_589_934_592),
+  }
+}

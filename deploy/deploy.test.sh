@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+temp_dir="$(mktemp -d)"
+trap 'rm -rf "$temp_dir"' EXIT
+
+ssh-keygen -q -t ed25519 -N '' -f "$temp_dir/test-key"
+mkdir -p "$temp_dir/bin"
+mkdir -p "$temp_dir/deploy-tmp"
+
+invalid_key_status=0
+TMPDIR="$temp_dir/deploy-tmp" \
+SSH_HOST='root@example.invalid' \
+SSH_PRIVATE_KEY='not a private key' \
+SSH_KNOWN_HOSTS='example.invalid ssh-ed25519 AAAATEST' \
+GITHUB_TOKEN='test-token' \
+GITHUB_ACTOR='test-user' \
+GITHUB_SHA='sha-test' \
+GITHUB_REPOSITORY='Drider/ai-project' \
+DOMAIN='example.test' \
+LLM_BASE_URL='https://llm.example.invalid/v1' \
+LLM_API_KEY='test-key' \
+LLM_VISION_MODEL='test-vision' \
+LLM_TEXT_MODEL='test-text' \
+APP_ACCESS_TOKEN='test-app-access-token-at-least-32-chars' \
+  "$repo_root/deploy/deploy.sh" >/dev/null 2>&1 || invalid_key_status=$?
+
+if [[ "$invalid_key_status" != 2 ]] || [[ -n "$(find "$temp_dir/deploy-tmp" -mindepth 1 -maxdepth 1 -name 'tmp.*' -print -quit)" ]]; then
+  printf 'Deployment did not clean up temporary files after an invalid SSH key.\n' >&2
+  exit 1
+fi
+
+cat > "$temp_dir/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+
+key_file=''
+while (($#)); do
+  case "$1" in
+    -i)
+      key_file="$2"
+      shift 2
+      ;;
+    -o)
+      shift 2
+      ;;
+    -T)
+      shift
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [[ -z "$key_file" ]] || ! ssh-keygen -y -f "$key_file" >/dev/null 2>&1; then
+  exit 42
+fi
+
+shift
+remote_command="${1:-}"
+if [[ "$remote_command" == *'cat > /opt/gde/.env'* ]]; then
+  cat > "$DEPLOY_TEST_ENV_CAPTURE"
+elif [[ "$remote_command" == *'docker login'* ]]; then
+  cat >/dev/null
+fi
+SH
+
+cat > "$temp_dir/bin/scp" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+
+cat > "$temp_dir/bin/curl" <<'SH'
+#!/usr/bin/env bash
+printf '{"status":"ok","sha":"%s"}' "$GITHUB_SHA"
+SH
+
+chmod +x "$temp_dir/bin/ssh" "$temp_dir/bin/scp" "$temp_dir/bin/curl"
+
+SSH_HOST='root@example.invalid' \
+SSH_PRIVATE_KEY="$(cat "$temp_dir/test-key")" \
+SSH_KNOWN_HOSTS='example.invalid ssh-ed25519 AAAATEST' \
+GITHUB_TOKEN='test-token' \
+GITHUB_ACTOR='test-user' \
+GITHUB_SHA='sha-test' \
+GITHUB_REPOSITORY='Drider/ai-project' \
+DOMAIN='example.test' \
+LLM_BASE_URL='https://llm.example.invalid/v1' \
+LLM_API_KEY='test-key' \
+LLM_VISION_MODEL='test-vision' \
+LLM_TEXT_MODEL='test-text' \
+APP_ACCESS_TOKEN='test-app-access-token-at-least-32-chars' \
+PHOTO_STORAGE_WARNING_BYTES='1234' \
+DEPLOY_TEST_ENV_CAPTURE="$temp_dir/captured.env" \
+PATH="$temp_dir/bin:$PATH" \
+  "$repo_root/deploy/deploy.sh" >/dev/null
+
+if ! rg -q "^PHOTO_STORAGE_WARNING_BYTES='1234'$" "$temp_dir/captured.env"; then
+  printf 'Deployment did not preserve the configured photo warning threshold.\n' >&2
+  exit 1
+fi
+
+printf 'Deployment script smoke test passed.\n'

@@ -1,0 +1,54 @@
+services:
+  api:
+    image: ${API_IMAGE:?API_IMAGE is required}
+    restart: always
+    environment:
+      LLM_BASE_URL: ${LLM_BASE_URL:?LLM_BASE_URL is required}
+      LLM_API_KEY: ${LLM_API_KEY:?LLM_API_KEY is required}
+      LLM_VISION_MODEL: ${LLM_VISION_MODEL:?LLM_VISION_MODEL is required}
+      LLM_TEXT_MODEL: ${LLM_TEXT_MODEL:?LLM_TEXT_MODEL is required}
+      APP_ACCESS_TOKEN: ${APP_ACCESS_TOKEN:?APP_ACCESS_TOKEN is required}
+      DATA_DIR: /data
+      PORT: 3000
+      CORS_ORIGINS: https://localhost
+      PHOTO_STORAGE_WARNING_BYTES: ${PHOTO_STORAGE_WARNING_BYTES:-8589934592}
+    volumes:
+      - api-data:/data
+    expose:
+      - "3000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:3000/api/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  caddy:
+    image: ${WEB_IMAGE:?WEB_IMAGE is required}
+    restart: always
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  api-data:
+  caddy-data:

@@ -1,0 +1,27 @@
+{
+  "name": "@gde/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nuxt dev",
+    "build": "nuxt build",
+    "generate": "nuxt generate",
+    "preview": "nuxt preview",
+    "test": "vitest run",
+    "typecheck": "nuxt typecheck"
+  },
+  "dependencies": {
+    "@gde/api-client": "workspace:*",
+    "@gde/contracts": "workspace:*",
+    "@nuxt/ui": "4.13.2",
+    "nuxt": "catalog:"
+  },
+  "devDependencies": {
+    "@nuxt/test-utils": "4.5.0",
+    "@vue/test-utils": "2.4.6",
+    "happy-dom": "20.0.11",
+    "typescript": "catalog:",
+    "vitest": "5.1.2",
+    "vue-tsc": "3.4.1"
+  }
+}
