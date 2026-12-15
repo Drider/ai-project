@@ -1,8 +1,6 @@
 name: Test, deploy, and build Android APK
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
