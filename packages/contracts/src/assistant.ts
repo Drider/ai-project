@@ -61,6 +61,7 @@ export type ActionStatus = z.infer<typeof actionStatus>
 export const actionType = z.enum(['create_place', 'update_place', 'add_items', 'update_item', 'move_item'])
 export const decideActionInput = z.object({ decision: z.enum(['confirm', 'reject']) }).strict()
 export const sendMessageInput = z.object({ clientRequestId: uuid, text: z.string().trim().min(1).max(2000) }).strict()
+export type SendMessageInput = z.infer<typeof sendMessageInput>
 
 export const sourceRef = z.object({ toolCallId: z.string().min(1), entity: z.enum(['item', 'place']), entityId: id, placeId: id, match: z.enum(['direct', 'possible']) }).strict()
 export type SourceRef = z.infer<typeof sourceRef>

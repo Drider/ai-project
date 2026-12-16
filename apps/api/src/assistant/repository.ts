@@ -1,0 +1,378 @@
+import { createHash, randomUUID } from 'node:crypto'
+import type Database from 'better-sqlite3'
+import {
+  actionView,
+  assistantEvent,
+  assistantEventPart,
+  conversationSummary,
+  type ActionView,
+  type AssistantEvent,
+  type AssistantEventPart,
+  type ConversationPage,
+  type ConversationSummary,
+  type SendMessageInput,
+  type TurnView,
+} from '@gde/contracts'
+
+export interface Page<T> { items: T[]; nextCursor: string | null }
+export interface ContextHistory {
+  completedTurns: AssistantEvent[][]
+  currentUserText: string
+  currentAction: ActionView | null
+}
+export type EnqueueResult =
+  | { kind: 'accepted' | 'replayed'; turn: TurnView }
+  | { kind: 'blocked'; code: 'conversation_busy' | 'pending_confirmation' | 'idempotency_conflict'; action?: ActionView }
+export interface AssistantRepository {
+  createConversation(): ConversationSummary
+  listConversations(page?: { cursor?: string; limit?: number }): Page<ConversationSummary>
+  getConversation(id: string, page?: { cursor?: string; limit?: number; afterSequence?: number }): ConversationPage | null
+  getContext(conversationId: string, turnId: string, maxTurns: number): ContextHistory
+  enqueueMessage(id: string, input: SendMessageInput): EnqueueResult
+  getTurn(id: string): TurnView | null
+  claimTurn(): TurnView | null
+  appendEvents(turnId: string, parts: AssistantEventPart[]): void
+  finishTurn(id: string, status: TurnView['status'], error?: Record<string, unknown>): void
+  recoverInterruptedTurns(): number
+}
+export interface RepositoryClock { now(): string }
+
+interface ConversationRow { id: string; title: string; created_at: string; updated_at: string; active_turn_id: string | null; pending_action_id: string | null }
+interface TurnRow { id: string; conversation_id: string; status: TurnView['status']; activity: string | null; error_json: string | null }
+interface EventRow { id: string; conversation_id: string; turn_id: string | null; sequence: number; payload_json: string; created_at: string }
+interface ActionRow { id: string; conversation_id: string; turn_id: string; spec_json: string; status: ActionView['status']; created_at: string; expires_at: string; preview_json: string; receipt_json: string | null; error_json: string | null }
+interface Cursor {
+  kind: 'conversation' | 'event-before' | 'event-after'
+  conversationId?: string
+  updatedAt?: string
+  id?: string
+  sequence?: number
+}
+
+const DEFAULT_PAGE_SIZE = 50
+const MAX_PAGE_SIZE = 100
+
+function parseJson<T>(value: string): T {
+  return JSON.parse(value) as T
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(',')}}`
+  }
+  if (value === undefined) return 'null'
+  return JSON.stringify(value)
+}
+
+function encodeCursor(value: Cursor): string {
+  return Buffer.from(JSON.stringify(value)).toString('base64url')
+}
+
+function decodeCursor(cursor: string, kind: Cursor['kind'], conversationId?: string): Cursor {
+  try {
+    const value = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Cursor
+    if (value.kind !== kind || (conversationId && value.conversationId !== conversationId)) throw new Error('invalid_cursor')
+    if (kind === 'conversation' && (!value.updatedAt || !value.id)) throw new Error('invalid_cursor')
+    if (kind !== 'conversation' && (!Number.isSafeInteger(value.sequence) || (value.sequence ?? 0) < 0)) throw new Error('invalid_cursor')
+    return value
+  } catch {
+    throw new Error('invalid_cursor')
+  }
+}
+
+function parseCursor(cursor: string): Cursor {
+  try {
+    const value = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Cursor
+    if (!['conversation', 'event-before', 'event-after'].includes(value.kind)) throw new Error('invalid_cursor')
+    if (value.kind === 'conversation' && (!value.updatedAt || !value.id)) throw new Error('invalid_cursor')
+    if (value.kind !== 'conversation' && (!value.conversationId || !Number.isSafeInteger(value.sequence) || (value.sequence ?? 0) < 0)) throw new Error('invalid_cursor')
+    return value
+  } catch {
+    throw new Error('invalid_cursor')
+  }
+}
+
+function pageSize(limit: number | undefined): number {
+  if (limit === undefined) return DEFAULT_PAGE_SIZE
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) throw new Error('invalid_limit')
+  return limit
+}
+
+function toTurn(row: TurnRow): TurnView {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    status: row.status,
+    activity: row.activity,
+    ...(row.error_json ? { error: parseJson<Record<string, unknown>>(row.error_json) } : {}),
+  }
+}
+
+function toAction(row: ActionRow): ActionView {
+  return actionView.parse({
+    id: row.id,
+    conversationId: row.conversation_id,
+    type: parseJson<{ type: ActionView['type'] }>(row.spec_json).type,
+    status: row.status,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    preview: parseJson<Record<string, unknown>>(row.preview_json),
+    ...(row.receipt_json ? { receipt: parseJson<Record<string, unknown>>(row.receipt_json) } : {}),
+    ...(row.error_json ? { error: parseJson<Record<string, unknown>>(row.error_json) } : {}),
+  })
+}
+
+function eventParts(rows: EventRow[]): AssistantEvent[] {
+  return rows.map((row) => assistantEvent.parse({
+    id: row.id,
+    conversationId: row.conversation_id,
+    ...(row.turn_id ? { turnId: row.turn_id } : {}),
+    sequence: row.sequence,
+    createdAt: row.created_at,
+    part: parseJson<AssistantEventPart>(row.payload_json),
+  }))
+}
+
+export function createAssistantRepository(db: Database.Database, clock: RepositoryClock): AssistantRepository {
+  const conversationsSelect = `SELECT c.id, c.title, c.created_at, c.updated_at,
+      (SELECT t.id FROM assistant_turns t WHERE t.conversation_id=c.id AND t.status IN ('queued','running') ORDER BY t.created_at LIMIT 1) AS active_turn_id,
+      (SELECT a.id FROM assistant_actions a WHERE a.conversation_id=c.id AND a.status='pending' ORDER BY a.created_at LIMIT 1) AS pending_action_id
+    FROM assistant_conversations c`
+
+  function getTurnRow(turnId: string): TurnRow | undefined {
+    return db.prepare('SELECT id, conversation_id, status, activity, error_json FROM assistant_turns WHERE id=?').get(turnId) as TurnRow | undefined
+  }
+
+  function getPendingAction(conversationId: string): ActionRow | undefined {
+    return db.prepare("SELECT id, conversation_id, turn_id, spec_json, status, created_at, expires_at, preview_json, receipt_json, error_json FROM assistant_actions WHERE conversation_id=? AND status='pending' ORDER BY created_at LIMIT 1")
+      .get(conversationId) as ActionRow | undefined
+  }
+
+  function appendEvent(conversationId: string, turnId: string | null, part: AssistantEventPart): void {
+    const sequence = (db.prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence FROM assistant_events WHERE conversation_id=?')
+      .get(conversationId) as { sequence: number }).sequence
+    const toolCallId = part.type === 'tool_call' || part.type === 'tool_result' ? part.toolCallId : null
+    db.prepare('INSERT INTO assistant_events (id, conversation_id, turn_id, sequence, type, tool_call_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(randomUUID(), conversationId, turnId, sequence, part.type, toolCallId, stableJson(part), clock.now())
+  }
+
+  function toSummary(row: ConversationRow): ConversationSummary {
+    return conversationSummary.parse({
+      id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at,
+      activeTurnId: row.active_turn_id, pendingActionId: row.pending_action_id,
+    })
+  }
+
+  function expirePendingAction(action: ActionRow): void {
+    const now = clock.now()
+    db.prepare("UPDATE assistant_actions SET status='expired', updated_at=? WHERE id=? AND status='pending' AND expires_at<=?").run(now, action.id, now)
+    db.prepare("UPDATE assistant_turns SET status='completed', activity=NULL, updated_at=? WHERE id=? AND status='awaiting_confirmation'").run(now, action.turn_id)
+    appendEvent(action.conversation_id, action.turn_id, {
+      type: 'notice', code: 'action_expired', text: 'Срок подтверждения истёк. Подготовьте изменение заново.',
+    })
+    db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(now, action.conversation_id)
+  }
+
+  return {
+    createConversation() {
+      const id = randomUUID()
+      const now = clock.now()
+      db.prepare('INSERT INTO assistant_conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
+        .run(id, 'Новый диалог', now, now)
+      return toSummary(db.prepare(`${conversationsSelect} WHERE c.id=?`).get(id) as ConversationRow)
+    },
+    listConversations(page = {}) {
+      const limit = pageSize(page.limit)
+      const values: unknown[] = []
+      let where = ''
+      if (page.cursor) {
+        const cursor = decodeCursor(page.cursor, 'conversation')
+        where = 'WHERE c.updated_at < ? OR (c.updated_at = ? AND c.id < ?)'
+        values.push(cursor.updatedAt, cursor.updatedAt, cursor.id)
+      }
+      const rows = db.prepare(`${conversationsSelect} ${where} ORDER BY c.updated_at DESC, c.id DESC LIMIT ?`)
+        .all(...values, limit + 1) as ConversationRow[]
+      const items = rows.slice(0, limit).map(toSummary)
+      const last = items.at(-1)
+      return {
+        items,
+        nextCursor: rows.length > limit && last ? encodeCursor({ kind: 'conversation', updatedAt: last.updatedAt, id: last.id }) : null,
+      }
+    },
+    getConversation(id, page = {}) {
+      const row = db.prepare(`${conversationsSelect} WHERE c.id=?`).get(id) as ConversationRow | undefined
+      if (!row) return null
+      const limit = pageSize(page.limit)
+      if (page.cursor && page.afterSequence !== undefined) throw new Error('invalid_cursor')
+      let events: AssistantEvent[]
+      let nextCursor: string | null = null
+      if (page.afterSequence !== undefined) {
+        if (!Number.isSafeInteger(page.afterSequence) || page.afterSequence < 0) throw new Error('invalid_cursor')
+        const rows = db.prepare('SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE conversation_id=? AND sequence>? ORDER BY sequence ASC LIMIT ?')
+          .all(id, page.afterSequence, limit + 1) as EventRow[]
+        const more = rows.length > limit
+        events = eventParts(rows.slice(0, limit))
+        const last = events.at(-1)
+        if (more && last) nextCursor = encodeCursor({ kind: 'event-after', conversationId: id, sequence: last.sequence })
+      } else {
+        const cursor = page.cursor ? parseCursor(page.cursor) : undefined
+        if (cursor?.kind === 'conversation' || (cursor && cursor.conversationId !== id)) throw new Error('invalid_cursor')
+        if (cursor?.kind === 'event-after') {
+          const rows = db.prepare('SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE conversation_id=? AND sequence>? ORDER BY sequence ASC LIMIT ?')
+            .all(id, cursor.sequence, limit + 1) as EventRow[]
+          const more = rows.length > limit
+          events = eventParts(rows.slice(0, limit))
+          const last = events.at(-1)
+          if (more && last) nextCursor = encodeCursor({ kind: 'event-after', conversationId: id, sequence: last.sequence })
+        } else {
+          const beforeSequence = cursor?.kind === 'event-before' ? cursor.sequence : undefined
+          const rows = db.prepare(`SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events
+            WHERE conversation_id=? ${beforeSequence === undefined ? '' : 'AND sequence<?'} ORDER BY sequence DESC LIMIT ?`)
+            .all(...(beforeSequence === undefined ? [id, limit + 1] : [id, beforeSequence, limit + 1])) as EventRow[]
+          const more = rows.length > limit
+          events = eventParts(rows.slice(0, limit).reverse())
+          const first = events[0]
+          if (more && first) nextCursor = encodeCursor({ kind: 'event-before', conversationId: id, sequence: first.sequence })
+        }
+      }
+      const activeTurnRow = row.active_turn_id ? getTurnRow(row.active_turn_id) : undefined
+      const activeTurn = activeTurnRow ? toTurn(activeTurnRow) : null
+      const actionRow = row.pending_action_id ? db.prepare('SELECT id, conversation_id, turn_id, spec_json, status, created_at, expires_at, preview_json, receipt_json, error_json FROM assistant_actions WHERE id=?').get(row.pending_action_id) as ActionRow | undefined : undefined
+      return {
+        conversation: toSummary(row), events, nextCursor: nextCursor ?? null,
+        activeTurn: activeTurn ?? null,
+        pendingAction: actionRow ? toAction(actionRow) : null,
+      }
+    },
+    getContext(conversationId, turnId, maxTurns) {
+      const current = db.prepare('SELECT conversation_id FROM assistant_turns WHERE id=?').get(turnId) as { conversation_id: string } | undefined
+      if (!current || current.conversation_id !== conversationId) throw new Error('turn_not_found')
+      const count = Number.isSafeInteger(maxTurns) ? Math.max(0, Math.min(100, maxTurns)) : 0
+      const turnRows = db.prepare(`SELECT t.id FROM assistant_turns t LEFT JOIN assistant_events e ON e.turn_id=t.id
+        WHERE t.conversation_id=? AND t.status='completed' AND t.id<>?
+        GROUP BY t.id ORDER BY MAX(e.sequence) DESC LIMIT ?`).all(conversationId, turnId, count) as { id: string }[]
+      const completedTurns = turnRows.reverse().map(({ id: completedTurnId }) => {
+        const events = db.prepare('SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE turn_id=? ORDER BY sequence')
+          .all(completedTurnId) as EventRow[]
+        const parsed = eventParts(events)
+        const calls = new Set(parsed.filter(({ part }) => part.type === 'tool_call').map(({ part }) => part.type === 'tool_call' ? part.toolCallId : ''))
+        const results = new Set(parsed.filter(({ part }) => part.type === 'tool_result').map(({ part }) => part.type === 'tool_result' ? part.toolCallId : ''))
+        return parsed.filter(({ part }) => {
+          if (part.type === 'tool_call' || part.type === 'tool_result') return calls.has(part.toolCallId) && results.has(part.toolCallId)
+          return true
+        })
+      })
+      const currentEvents = db.prepare('SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE turn_id=? ORDER BY sequence')
+        .all(turnId) as EventRow[]
+      const currentUserText = eventParts(currentEvents).find(({ part }) => part.type === 'user_message')?.part
+      const action = getPendingAction(conversationId)
+      return {
+        completedTurns,
+        currentUserText: currentUserText?.type === 'user_message' ? currentUserText.text : '',
+        currentAction: action ? toAction(action) : null,
+      }
+    },
+    enqueueMessage(id, input) {
+      const run = db.transaction((): EnqueueResult => {
+        const conversation = db.prepare('SELECT id, title FROM assistant_conversations WHERE id=?').get(id) as { id: string; title: string } | undefined
+        if (!conversation) throw new Error('conversation_not_found')
+        const requestHash = createHash('sha256').update(stableJson(input)).digest('hex')
+        const existing = db.prepare('SELECT id, conversation_id, status, activity, error_json, request_hash FROM assistant_turns WHERE conversation_id=? AND client_request_id=?')
+          .get(id, input.clientRequestId) as (TurnRow & { request_hash: string }) | undefined
+        if (existing) {
+          return existing.request_hash === requestHash
+            ? { kind: 'replayed', turn: toTurn(existing) }
+            : { kind: 'blocked', code: 'idempotency_conflict' }
+        }
+        const pending = getPendingAction(id)
+        if (pending && pending.expires_at <= clock.now()) expirePendingAction(pending)
+        else if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
+        const active = db.prepare("SELECT id FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)
+        if (active) return { kind: 'blocked', code: 'conversation_busy' }
+
+        const turnId = randomUUID()
+        const now = clock.now()
+        db.prepare(`INSERT INTO assistant_turns (id, conversation_id, client_request_id, request_hash, input_json, status, activity, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?, ?)`)
+          .run(turnId, id, input.clientRequestId, requestHash, stableJson(input), now, now)
+        appendEvent(id, turnId, { type: 'user_message', text: input.text })
+        const title = conversation.title === 'Новый диалог' ? Array.from(input.text).slice(0, 60).join('') : conversation.title
+        db.prepare('UPDATE assistant_conversations SET title=?, updated_at=? WHERE id=?').run(title, now, id)
+        return { kind: 'accepted', turn: toTurn(getTurnRow(turnId)!) }
+      }).immediate()
+      return run
+    },
+    getTurn(id) {
+      const row = getTurnRow(id)
+      return row ? toTurn(row) : null
+    },
+    claimTurn() {
+      const run = db.transaction(() => {
+        const row = db.prepare("SELECT id FROM assistant_turns WHERE status='queued' ORDER BY created_at, id LIMIT 1").get() as { id: string } | undefined
+        if (!row) return null
+        const now = clock.now()
+        const changed = db.prepare("UPDATE assistant_turns SET status='running', updated_at=? WHERE id=? AND status='queued'").run(now, row.id).changes
+        return changed ? toTurn(getTurnRow(row.id)!) : null
+      }).immediate()
+      return run
+    },
+    appendEvents(turnId, parts) {
+      db.transaction(() => {
+        const turn = getTurnRow(turnId)
+        if (!turn) throw new Error('turn_not_found')
+        for (const rawPart of parts) {
+          const part = assistantEventPart.parse(rawPart)
+          const toolCallId = part.type === 'tool_call' || part.type === 'tool_result' ? part.toolCallId : null
+          if (toolCallId) {
+            const existing = db.prepare('SELECT payload_json FROM assistant_events WHERE turn_id=? AND type=? AND tool_call_id=?')
+              .get(turnId, part.type, toolCallId) as { payload_json: string } | undefined
+            if (existing) {
+              if (existing.payload_json !== stableJson(part)) throw new Error('event_conflict')
+              continue
+            }
+          }
+          appendEvent(turn.conversation_id, turnId, part)
+        }
+        db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(clock.now(), turn.conversation_id)
+      }).immediate()
+    },
+    finishTurn(id, status, error) {
+      if (status === 'queued' || status === 'running') throw new Error('invalid_finish_status')
+      const run = db.transaction(() => {
+        const current = getTurnRow(id)
+        if (!current) throw new Error('turn_not_found')
+        if (!['queued', 'running', 'awaiting_confirmation'].includes(current.status)) {
+          if (current.status === status) return
+          throw new Error('turn_not_active')
+        }
+        db.prepare('UPDATE assistant_turns SET status=?, activity=NULL, error_json=?, updated_at=? WHERE id=?')
+          .run(status, error ? stableJson(error) : null, clock.now(), id)
+        db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(clock.now(), current.conversation_id)
+      })
+      run()
+    },
+    recoverInterruptedTurns() {
+      const run = db.transaction(() => {
+        const rows = db.prepare("SELECT id, conversation_id FROM assistant_turns WHERE status='running' ORDER BY created_at").all() as { id: string; conversation_id: string }[]
+        const now = clock.now()
+        for (const row of rows) {
+          const pending = getPendingAction(row.conversation_id)
+          if (pending) {
+            db.prepare("UPDATE assistant_turns SET status='awaiting_confirmation', activity=NULL, updated_at=? WHERE id=?").run(now, row.id)
+            continue
+          }
+          db.prepare("UPDATE assistant_turns SET status='interrupted', activity=NULL, error_json=?, updated_at=? WHERE id=?")
+            .run(stableJson({ code: 'server_restarted' }), now, row.id)
+          appendEvent(row.conversation_id, row.id, {
+            type: 'notice', code: 'turn_interrupted', text: 'Сервер перезапустился до завершения этого хода. Отправьте сообщение ещё раз, чтобы продолжить.',
+          })
+          db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(now, row.conversation_id)
+        }
+        return rows.length
+      }).immediate()
+      return run
+    },
+  }
+}
