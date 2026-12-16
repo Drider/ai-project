@@ -7,35 +7,80 @@ import { readEnv } from './env.ts'
 import { createModels } from './llm/models.ts'
 import { createPhotoStorage } from './photos.ts'
 import { createStore } from './store.ts'
+import { createAssistantRepository } from './assistant/repository.ts'
+import { createActionService } from './assistant/actions.ts'
+import { createToolRegistry } from './assistant/tools.ts'
+import { createAssistantRunner } from './assistant/runner.ts'
+import { createAssistantWorker } from './assistant/worker.ts'
+import { createAssistantModel, INVENTORY_ASSISTANT_SYSTEM_PROMPT } from './llm/assistant-model.ts'
+import { createEmbeddingClient } from './llm/embeddings.ts'
+import { createInventoryQueries } from './inventory/queries.ts'
+import { createInventoryService } from './inventory/service.ts'
+import { createRagIndexStore } from './rag/index-store.ts'
+import { createInventorySearch } from './rag/search.ts'
+import { createIndexer } from './rag/indexer.ts'
 
 const env = readEnv()
 await mkdir(env.dataDir, { recursive: true })
 
 const db = openDatabase(join(env.dataDir, 'inventory.sqlite'))
 const photos = createPhotoStorage(join(env.dataDir, 'photos'))
+const index = createRagIndexStore(db)
+const queries = createInventoryQueries(db)
+const repository = createAssistantRepository(db, { now: () => new Date().toISOString() })
+const inventory = createInventoryService(db, { onChanged: index.syncChanges })
+const store = createStore(db, index.syncChanges)
+index.syncAll()
+const models = createModels({
+  baseURL: env.llmBaseURL,
+  apiKey: env.llmApiKey,
+  visionModel: env.llmVisionModel,
+  textModel: env.llmTextModel,
+  assistantModel: env.assistantModel,
+})
+let assistantWorker: ReturnType<typeof createAssistantWorker> | null = null
+let assistantDependencies = { enabled: false as boolean, repository, actions: createActionService({ db, inventory, repository, clock: { now: () => new Date().toISOString() } }) }
+
+if (env.assistantEnabled && env.embeddingModel) {
+  index.startGeneration(env.embeddingModel)
+  const embeddings = createEmbeddingClient({ baseURL: env.embeddingBaseURL, apiKey: env.embeddingApiKey, modelId: env.embeddingModel })
+  const search = createInventorySearch({ db, index, embeddings, queries })
+  const actions = assistantDependencies.actions
+  const tools = createToolRegistry({ queries, search, actions, repository })
+  const runner = createAssistantRunner({ repository, tools, model: createAssistantModel(models.assistant ?? models.text, INVENTORY_ASSISTANT_SYSTEM_PROMPT), clock: { now: () => new Date().toISOString(), monotonic: () => performance.now() } })
+  const indexer = createIndexer({ index, embeddings, clock: { now: () => new Date().toISOString() } })
+  assistantWorker = createAssistantWorker({ repository, runner, indexer })
+  assistantDependencies = { enabled: true, repository, actions }
+}
+
 const app = createApp({
-  store: createStore(db),
+  store,
   photos,
-  models: createModels({
-    baseURL: env.llmBaseURL,
-    apiKey: env.llmApiKey,
-    visionModel: env.llmVisionModel,
-    textModel: env.llmTextModel,
-  }),
+  models,
   token: env.appAccessToken,
   corsOrigins: env.corsOrigins,
   gitSha: env.gitSha,
   photoWarningBytes: env.photoStorageWarningBytes,
+  assistant: assistantDependencies,
 })
+
+assistantWorker?.start()
 
 const server = serve({ fetch: app.fetch, port: env.port }, (info) => {
   console.log(`API запущен на порту ${info.port}.`)
 })
 
+let shutdownPromise: Promise<void> | null = null
 function shutdown() {
-  server.close()
-  db.close()
+  if (shutdownPromise) return shutdownPromise
+  shutdownPromise = (async () => {
+    const serverClosed = new Promise<void>((resolve) => server.close(() => resolve()))
+    await assistantWorker?.stop()
+    await serverClosed
+    db.close()
+  })()
+  return shutdownPromise
 }
 
-process.once('SIGINT', shutdown)
-process.once('SIGTERM', shutdown)
+process.once('SIGINT', () => { void shutdown() })
+process.once('SIGTERM', () => { void shutdown() })

@@ -29,6 +29,7 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
     corsOrigins: ['https://localhost'],
     gitSha: 'test-sha',
     photoWarningBytes: 8_589_934_592,
+    assistant: { enabled: false },
     ...overrides,
   })
 }

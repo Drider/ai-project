@@ -10,6 +10,7 @@ import { createPlaceRoutes } from './routes/places.ts'
 import { createAskRoutes } from './routes/ask.ts'
 import { createStorageRoutes } from './routes/storage.ts'
 import type { Store } from './store.ts'
+import { createAssistantRoutes, type AssistantRouteDeps } from './routes/assistant.ts'
 
 export interface AppDeps {
   store: Store
@@ -19,6 +20,7 @@ export interface AppDeps {
   corsOrigins: string[]
   gitSha: string
   photoWarningBytes: number
+  assistant?: AssistantRouteDeps
 }
 
 export function createApp(deps: AppDeps) {
@@ -39,6 +41,7 @@ export function createApp(deps: AppDeps) {
     .route('/', createPhotoRoutes(deps.store, deps.photos))
     .route('/', createStorageRoutes(deps.photos, deps.photoWarningBytes))
     .route('/', createAskRoutes(deps.store, deps.models))
+    .route('/', createAssistantRoutes(deps.assistant))
 
   return new Hono()
     .use('/api/*', cors({

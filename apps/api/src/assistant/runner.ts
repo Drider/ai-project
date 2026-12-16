@@ -105,8 +105,17 @@ export function createAssistantRunner(options: {
           if (signal.aborted) { fail('assistant_failed'); return }
           const request = budgetSignal(signal, remaining)
           let step: ModelStep
-          try { step = await model.next(history, tools.definitions(), request.signal) }
-          finally { request.dispose() }
+          let modelTimer: ReturnType<typeof setTimeout> | undefined
+          try {
+            const deadline = new Promise<never>((_resolve, reject) => { modelTimer = setTimeout(() => reject(new Error('turn_timeout')), remaining) })
+            step = await Promise.race([model.next(history, tools.definitions(), request.signal), deadline])
+          } catch {
+            if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout'); return }
+            throw new Error('model_failed')
+          } finally {
+            if (modelTimer !== undefined) clearTimeout(modelTimer)
+            request.dispose()
+          }
 
           if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout'); return }
 
@@ -147,9 +156,13 @@ export function createAssistantRunner(options: {
             const bounded = budgetSignal(signal, remainingForTool)
             const ctx: ToolContext = { conversationId, turnId, toolCallId: call.id, signal: bounded.signal }
             let outcome: ToolOutcome
-            try { outcome = await tools.execute(call.name, call.input, ctx) }
+            let toolTimer: ReturnType<typeof setTimeout> | undefined
+            try {
+              const deadline = new Promise<never>((_resolve, reject) => { toolTimer = setTimeout(() => reject(new Error('turn_timeout')), remainingForTool) })
+              outcome = await Promise.race([tools.execute(call.name, call.input, ctx), deadline])
+            }
             catch { outcome = failureOutcome('tool_failed') }
-            finally { bounded.dispose() }
+            finally { if (toolTimer !== undefined) clearTimeout(toolTimer); bounded.dispose() }
             resultEntries.push({ id: call.id, name: call.name, output: outcome })
             if (outcome.status === 'ok') evidence.set(call.id, refsFromOutcome(call.id, outcome))
             if (outcome.status === 'error') hadToolError = true
@@ -160,6 +173,7 @@ export function createAssistantRunner(options: {
           history = [...history, { role: 'calls', calls: normalized }, { role: 'results', results: resultEntries }]
 
           if (pendingAction) return
+          if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout'); return }
           if (totalCalls >= MAX_TOOL_CALLS) { fail('turn_limit'); return }
         }
       } catch {
