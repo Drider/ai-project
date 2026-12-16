@@ -22,12 +22,30 @@ export const toolInputSchemas = {
   get_item: z.object({ itemId: id }).strict(),
   count_inventory: z.object({ entity: z.enum(['items', 'places']), placeId: id.optional(), locationContains: z.string().trim().min(1).max(200).optional(), textContains: z.string().trim().min(1).max(200).optional() }).strict(),
   create_place: placeInput.strict(),
-  update_place: z.object({ placeId: id, patch: placePatch.strict() }).strict(),
+  update_place: z.object({ placeId: id, patch: placePatch.strict().refine((value) => Object.keys(value).length > 0) }).strict(),
   add_items: z.object({ placeId: id, items: z.array(itemInput.strict()).min(1).max(100) }).strict(),
   update_item: z.object({ itemId: id, patch: z.object({ name: itemInput.shape.name.optional(), details: itemInput.shape.details.optional() }).strict().refine((value) => Object.keys(value).length > 0) }).strict(),
   move_item: z.object({ itemId: id, targetPlaceId: id }).strict(),
 }
 export type ToolInputMap = { [K in ToolName]: z.infer<(typeof toolInputSchemas)[K]> }
+
+const placeSummary = z.object({ id, name: z.string(), location: z.string(), hint: z.string().nullable(), itemCount: z.number().int().nonnegative(), photoIds: z.array(id) })
+const itemRecord = z.object({ id, placeId: id, name: z.string(), details: z.string().nullable() })
+const placeRecord = z.object({ id, name: z.string(), location: z.string(), hint: z.string().nullable(), photoIds: z.array(id), items: z.array(itemRecord) })
+const pageResult = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), nextCursor: z.string().nullable() })
+export const toolOutputSchemas = {
+  search_inventory: z.object({ hits: z.array(z.object({ reference: z.object({ entity: z.enum(['item', 'place']), entityId: id, placeId: id, match: z.enum(['direct', 'possible']) }), entity: z.record(z.string(), z.unknown()), excerpt: z.string(), photoIds: z.array(id) })), coverage: z.enum(['full', 'partial', 'lexical_only']), warnings: z.array(z.string()), truncated: z.boolean() }),
+  list_places: pageResult(placeSummary),
+  get_place: z.union([placeRecord, z.null()]),
+  get_item: z.union([z.object({ item: itemRecord, place: placeSummary }), z.null()]),
+  count_inventory: z.object({ count: z.number().int().nonnegative(), unit: z.literal('records'), filters: z.record(z.string(), z.unknown()) }),
+  create_place: z.object({ status: z.literal('pending_confirmation'), action: z.string().uuid() }),
+  update_place: z.object({ status: z.literal('pending_confirmation'), action: z.string().uuid() }),
+  add_items: z.object({ status: z.literal('pending_confirmation'), action: z.string().uuid() }),
+  update_item: z.object({ status: z.literal('pending_confirmation'), action: z.string().uuid() }),
+  move_item: z.object({ status: z.literal('pending_confirmation'), action: z.string().uuid() }),
+}
+export type ToolOutputMap = { [K in ToolName]: z.infer<(typeof toolOutputSchemas)[K]> }
 
 export const actionSpec = z.discriminatedUnion('type', [
   z.object({ type: z.literal('create_place'), input: toolInputSchemas.create_place }),
@@ -55,3 +73,32 @@ export const actionView = z.object({ id: uuid, conversationId: uuid, type: actio
 export type ActionView = z.infer<typeof actionView>
 export const assistantReply = z.object({ kind: z.enum(['answer', 'clarification']), text: z.string().trim().min(1).max(4000), sources: z.array(sourceRef) }).strict()
 export type AssistantReply = z.infer<typeof assistantReply>
+
+export const toolOutcome = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ok'), data: z.unknown() }),
+  z.object({ status: z.literal('pending_confirmation'), action: actionView }),
+  z.object({ status: z.literal('error'), error: z.object({ code: z.string(), message: z.string(), retryable: z.boolean() }) }),
+])
+export type ToolOutcome = z.infer<typeof toolOutcome>
+
+export const turnStatus = z.enum(['queued', 'running', 'completed', 'awaiting_confirmation', 'failed', 'interrupted'])
+export const turnView = z.object({ id: uuid, conversationId: uuid, status: turnStatus, activity: z.string().nullable(), error: z.record(z.string(), z.unknown()).optional() })
+export type TurnView = z.infer<typeof turnView>
+export const conversationSummary = z.object({ id: uuid, title: z.string(), createdAt: z.string(), updatedAt: z.string(), activeTurnId: uuid.nullable(), pendingActionId: uuid.nullable() })
+export type ConversationSummary = z.infer<typeof conversationSummary>
+export const assistantEventPart = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('user_message'), text: z.string() }),
+  z.object({ type: z.literal('assistant_reply'), reply: assistantReply }),
+  z.object({ type: z.literal('tool_call'), toolCallId: z.string(), name: toolName }),
+  z.object({ type: z.literal('tool_result'), toolCallId: z.string(), outcome: toolOutcome }),
+  z.object({ type: z.literal('action'), actionId: uuid }),
+  z.object({ type: z.literal('notice'), code: z.string(), text: z.string() }),
+])
+export type AssistantEventPart = z.infer<typeof assistantEventPart>
+export const assistantEvent = z.object({ id: uuid, sequence: z.number().int().positive(), conversationId: uuid, turnId: uuid.optional(), createdAt: z.string(), part: assistantEventPart })
+export type AssistantEvent = z.infer<typeof assistantEvent>
+export const conversationPage = z.object({ conversation: conversationSummary, events: z.array(assistantEvent), nextCursor: z.string().nullable(), activeTurn: turnView.nullable(), pendingAction: actionView.nullable() })
+export type ConversationPage = z.infer<typeof conversationPage>
+export const pageQuery = z.object({ cursor, limit: pageLimit })
+export const assistantApiErrorCode = z.enum(['assistant_disabled', 'conversation_busy', 'pending_confirmation', 'idempotency_conflict', 'action_conflict', 'action_expired', 'assistant_failed', 'turn_interrupted'])
+export const assistantApiError = z.object({ error: assistantApiErrorCode, message: z.string() })

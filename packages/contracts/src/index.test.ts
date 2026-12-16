@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { itemPatch, placeInput, placePatch, recognizeInput, storageStatus } from './index.ts'
-import { decideActionInput, sendMessageInput, toolInputSchemas } from './assistant.ts'
+import { decideActionInput, pageQuery, sendMessageInput, toolInputSchemas } from './assistant.ts'
 
 describe('API contracts', () => {
   it('обрезает пробелы и не принимает пустое название', () => {
@@ -29,5 +29,14 @@ describe('API contracts', () => {
     expect(sendMessageInput.safeParse({ clientRequestId: '4a22cb40-7e08-4b9e-933b-31fefbb54a1c', text: 'x'.repeat(2000) }).success).toBe(true)
     expect(sendMessageInput.safeParse({ clientRequestId: '4a22cb40-7e08-4b9e-933b-31fefbb54a1c', text: 'x'.repeat(2001) }).success).toBe(false)
     expect(toolInputSchemas.update_item.safeParse({ itemId: 1, patch: { placeId: 2 } }).success).toBe(false)
+  })
+
+  it('проверяет лимиты списков, страниц и непустые patches', () => {
+    const item = { name: 'Шестерня', details: null }
+    expect(toolInputSchemas.add_items.safeParse({ placeId: 1, items: Array.from({ length: 100 }, () => item) }).success).toBe(true)
+    expect(toolInputSchemas.add_items.safeParse({ placeId: 1, items: Array.from({ length: 101 }, () => item) }).success).toBe(false)
+    expect(pageQuery.safeParse({ limit: 100 }).success).toBe(true)
+    expect(pageQuery.safeParse({ limit: 101 }).success).toBe(false)
+    expect(toolInputSchemas.update_place.safeParse({ placeId: 1, patch: {} }).success).toBe(false)
   })
 })
