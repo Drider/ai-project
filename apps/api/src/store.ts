@@ -143,22 +143,7 @@ export function createStore(db: Database.Database): Store {
     },
 
     updateItem(id, patch) {
-      const existing = getItem(id)
-      if (!existing) return null
-      if (patch.placeId !== undefined) {
-        if (!getPlaceRow.get(patch.placeId)) return null
-        const operation = db.transaction(() => inventoryService.apply({ type: 'move_item', input: { itemId: id, targetPlaceId: patch.placeId! } }))
-        operation()
-        const { placeId: _placeId, ...textPatch } = patch
-        if (Object.keys(textPatch).length) {
-          const update = db.transaction(() => inventoryService.apply({ type: 'update_item', input: { itemId: id, patch: textPatch } }))
-          update()
-        }
-        return getItem(id)
-      }
-      const update = db.transaction(() => inventoryService.apply({ type: 'update_item', input: { itemId: id, patch } }))
-      update()
-      return getItem(id)
+      return db.transaction(() => inventoryService.updateItem(id, patch))()
     },
 
     deleteItem(id) {

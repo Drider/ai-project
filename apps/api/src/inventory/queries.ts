@@ -4,7 +4,7 @@ import type { Item } from '@gde/contracts'
 
 interface PlaceRow { id: number; name: string; location: string; hint: string | null; itemCount: number }
 interface ItemRow { id: number; place_id: number; name: string; details: string | null }
-const contains = (value: string): string => `%${value.replace(/[\\%_]/gu, '\\$&')}%`
+const contains = (value: string): string => `%${value.replace(/[!%_]/gu, '!$&')}%`
 const asItem = (row: ItemRow): Item => ({ id: row.id, placeId: row.place_id, name: row.name, details: row.details })
 
 export interface InventoryQueries {
@@ -23,8 +23,8 @@ export function createInventoryQueries(db: Database.Database): InventoryQueries 
     listPlaces(input) {
       const where: string[] = []
       const values: unknown[] = []
-      if (input.nameContains) { where.push("p.name LIKE ? ESCAPE '\\\\'"); values.push(contains(input.nameContains)) }
-      if (input.locationContains) { where.push("p.location LIKE ? ESCAPE '\\\\'"); values.push(contains(input.locationContains)) }
+      if (input.nameContains) { where.push("p.name LIKE ? ESCAPE '!'"); values.push(contains(input.nameContains)) }
+      if (input.locationContains) { where.push("p.location LIKE ? ESCAPE '!'"); values.push(contains(input.locationContains)) }
       if (input.cursor) { where.push('p.id > ?'); values.push(Number(input.cursor)) }
       values.push(input.limit + 1)
       const rows = db.prepare(`${placesSelect}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY p.id LIMIT ?`).all(...values) as PlaceRow[]
@@ -55,13 +55,13 @@ export function createInventoryQueries(db: Database.Database): InventoryQueries 
       if (input.entity === 'items') {
         const where: string[] = []
         if (input.placeId !== undefined) { where.push('i.place_id = ?'); values.push(input.placeId) }
-        if (input.locationContains) { where.push("p.location LIKE ? ESCAPE '\\\\'"); values.push(contains(input.locationContains)) }
-        if (input.textContains) { where.push("(i.name LIKE ? ESCAPE '\\\\' OR COALESCE(i.details, '') LIKE ? ESCAPE '\\\\')"); values.push(contains(input.textContains), contains(input.textContains)) }
+        if (input.locationContains) { where.push("p.location LIKE ? ESCAPE '!'"); values.push(contains(input.locationContains)) }
+        if (input.textContains) { where.push("(i.name LIKE ? ESCAPE '!' OR COALESCE(i.details, '') LIKE ? ESCAPE '!')"); values.push(contains(input.textContains), contains(input.textContains)) }
         sql = `SELECT COUNT(*) AS count FROM items i JOIN places p ON p.id = i.place_id${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`
       } else {
         const where: string[] = []
-        if (input.locationContains) { where.push("p.location LIKE ? ESCAPE '\\\\'"); values.push(contains(input.locationContains)) }
-        if (input.textContains) { where.push("(p.name LIKE ? ESCAPE '\\\\' OR p.location LIKE ? ESCAPE '\\\\' OR COALESCE(p.hint, '') LIKE ? ESCAPE '\\\\')"); values.push(contains(input.textContains), contains(input.textContains), contains(input.textContains)) }
+        if (input.locationContains) { where.push("p.location LIKE ? ESCAPE '!'"); values.push(contains(input.locationContains)) }
+        if (input.textContains) { where.push("(p.name LIKE ? ESCAPE '!' OR p.location LIKE ? ESCAPE '!' OR COALESCE(p.hint, '') LIKE ? ESCAPE '!')"); values.push(contains(input.textContains), contains(input.textContains), contains(input.textContains)) }
         sql = `SELECT COUNT(*) AS count FROM places p${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`
       }
       const row = db.prepare(sql).get(...values) as { count: number }
