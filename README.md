@@ -86,6 +86,16 @@ gh variable set PHOTO_STORAGE_WARNING_BYTES --body '8589934592'
 
 До первого деплоя направьте DNS-запись домена на VPS и разрешите входящие TCP-подключения на порты 80 и 443.
 
+Для полной подготовки новой Ubuntu 26.04 и первого запуска выполните из чистого checkout одну команду:
+
+```sh
+./deploy/bootstrap-vps.sh root@85.198.101.115 ariadna-app.ru
+```
+
+Перед запуском должны быть заполнены `.env`, root SSH-ключ и его подтверждённый ключ сервера в `~/.ssh/known_hosts`; пара GitHub deploy-ключа должна лежать в `~/.ssh/gde-deploy-github-actions` и рядом в файле `.pub`. Команда устанавливает Docker Compose, настраивает SSH только по ключам, UFW и Fail2ban, создаёт пользователя `deploy`, собирает образы на VPS, запускает Compose и ждёт успешного HTTPS health check. Для другого ключа root укажите путь третьим аргументом. Сценарий можно запускать повторно: он заменяет код и контейнеры, сохраняет `api-data` с базой и фото и `caddy-data` с сертификатами. Он не выполняет `docker compose down -v` и не удаляет постоянные тома.
+
+Пользователь `deploy` состоит в группе `docker`, которая фактически даёт root-уровень управления контейнерами. Ключ ограничен от X11, agent и port forwarding; парольный SSH-вход выключен, root-вход оставлен только по ключу.
+
 Создайте GitHub Secrets, вводя значения через stdin, чтобы не сохранять их в истории команд и не отправлять в чат:
 
 ```sh
@@ -124,6 +134,7 @@ API использует постоянный Docker volume `api-data` для б
 
 ## Документы проекта
 
+- [Описание сервиса, процесса выпуска и статуса требований задания](docs/service-overview.md)
 - [Спецификация](docs/superpowers/specs/2026-12-15-gde-chto-lezhit-design.md)
 - [План реализации](docs/superpowers/plans/2026-12-15-gde-chto-lezhit.md)
 - [Журнал проверок](.superpowers/sdd/2026-12-15-gde-chto-lezhit/progress.md)
