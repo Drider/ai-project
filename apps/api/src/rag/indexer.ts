@@ -14,7 +14,14 @@ export function createIndexer(options: { index: RagIndexStore; embeddings: Embed
       const job = options.index.claimJob(options.clock.now())
       if (!job) return false
       const requestController = new AbortController()
-      const abortFromCaller = () => requestController.abort(signal.reason)
+      let rejectCallerAbort: (reason: Error) => void = () => undefined
+      const callerAborted = new Promise<never>((_resolve, reject) => { rejectCallerAbort = reject })
+      const abortFromCaller = () => {
+        requestController.abort(signal.reason)
+        const error = new Error('aborted')
+        error.name = 'AbortError'
+        rejectCallerAbort(error)
+      }
       signal.addEventListener('abort', abortFromCaller, { once: true })
       if (signal.aborted) abortFromCaller()
       let timeoutId: ReturnType<typeof setTimeout> | undefined
@@ -30,6 +37,7 @@ export function createIndexer(options: { index: RagIndexStore; embeddings: Embed
         const result = await Promise.race([
           options.embeddings.embed([job.text], requestController.signal, job.modelId),
           timeout,
+          callerAborted,
         ])
         const [vector] = result
         if (!vector) throw new Error('embedding_missing')
