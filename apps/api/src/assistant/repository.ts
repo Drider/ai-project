@@ -267,7 +267,8 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
       const currentEvents = db.prepare('SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE turn_id=? ORDER BY sequence')
         .all(turnId) as EventRow[]
       const currentUserText = eventParts(currentEvents).find(({ part }) => part.type === 'user_message')?.part
-      const action = getPendingAction(conversationId)
+      const action = db.prepare(`SELECT id, conversation_id, turn_id, spec_json, status, created_at, expires_at, preview_json, receipt_json, error_json
+        FROM assistant_actions WHERE conversation_id=? ORDER BY created_at DESC, id DESC LIMIT 1`).get(conversationId) as ActionRow | undefined
       return {
         completedTurns,
         currentUserText: currentUserText?.type === 'user_message' ? currentUserText.text : '',

@@ -31,12 +31,12 @@ export type ToolInputMap = { [K in ToolName]: z.infer<(typeof toolInputSchemas)[
 
 const placeSummary = z.object({ id, name: z.string(), location: z.string(), hint: z.string().nullable(), itemCount: z.number().int().nonnegative(), photoIds: z.array(id) })
 const itemRecord = z.object({ id, placeId: id, name: z.string(), details: z.string().nullable() })
-const placeRecord = z.object({ id, name: z.string(), location: z.string(), hint: z.string().nullable(), photoIds: z.array(id), items: z.array(itemRecord) })
+const placePageSummary = z.object({ id, name: z.string(), location: z.string(), hint: z.string().nullable(), photoIds: z.array(id) })
 const pageResult = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), nextCursor: z.string().nullable() })
 export const toolOutputSchemas = {
   search_inventory: z.object({ hits: z.array(z.object({ reference: z.object({ entity: z.enum(['item', 'place']), entityId: id, placeId: id, match: z.enum(['direct', 'possible']) }), entity: z.record(z.string(), z.unknown()), excerpt: z.string(), photoIds: z.array(id) })), coverage: z.enum(['full', 'partial', 'lexical_only']), warnings: z.array(z.string()), truncated: z.boolean() }),
   list_places: pageResult(placeSummary),
-  get_place: z.union([placeRecord, z.null()]),
+  get_place: z.union([z.object({ place: placePageSummary, items: z.array(itemRecord), nextCursor: z.string().nullable() }), z.null()]),
   get_item: z.union([z.object({ item: itemRecord, place: placeSummary }), z.null()]),
   count_inventory: z.object({ count: z.number().int().nonnegative(), unit: z.literal('records'), filters: z.record(z.string(), z.unknown()) }),
   create_place: z.object({ status: z.literal('pending_confirmation'), action: z.string().uuid() }),
@@ -90,7 +90,7 @@ export type ConversationSummary = z.infer<typeof conversationSummary>
 export const assistantEventPart = z.discriminatedUnion('type', [
   z.object({ type: z.literal('user_message'), text: z.string() }),
   z.object({ type: z.literal('assistant_reply'), reply: assistantReply }),
-  z.object({ type: z.literal('tool_call'), toolCallId: z.string(), name: toolName }),
+  z.object({ type: z.literal('tool_call'), toolCallId: z.string(), name: toolName, input: z.unknown().optional() }),
   z.object({ type: z.literal('tool_result'), toolCallId: z.string(), outcome: toolOutcome }),
   z.object({ type: z.literal('action'), actionId: uuid, state: actionView.optional() }),
   z.object({ type: z.literal('notice'), code: z.string(), text: z.string() }),

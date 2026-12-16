@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { itemPatch, placeInput, placePatch, recognizeInput, storageStatus } from './index.ts'
-import { decideActionInput, pageQuery, sendMessageInput, toolInputSchemas } from './assistant.ts'
+import { decideActionInput, pageQuery, sendMessageInput, toolInputSchemas, toolOutputSchemas } from './assistant.ts'
 
 describe('API contracts', () => {
   it('обрезает пробелы и не принимает пустое название', () => {
@@ -38,5 +38,13 @@ describe('API contracts', () => {
     expect(pageQuery.safeParse({ limit: 100 }).success).toBe(true)
     expect(pageQuery.safeParse({ limit: 101 }).success).toBe(false)
     expect(toolInputSchemas.update_place.safeParse({ placeId: 1, patch: {} }).success).toBe(false)
+  })
+
+  it('сохраняет cursor при чтении содержимого коробки', () => {
+    expect(toolOutputSchemas.get_place.safeParse({
+      place: { id: 1, name: 'Коробка', location: 'шкаф', hint: null, photoIds: [] },
+      items: [{ id: 2, placeId: 1, name: 'Шестерня', details: null }],
+      nextCursor: '2',
+    }).success).toBe(true)
   })
 })

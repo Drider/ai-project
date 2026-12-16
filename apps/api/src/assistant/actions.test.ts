@@ -61,6 +61,9 @@ describe('assistant action service', () => {
     const events = fixture.repository.getConversation(turn.conversationId, { limit: 20 })!.events
     expect(events.some(({ part }) => part.type === 'tool_result' && part.outcome.status === 'pending_confirmation')).toBe(true)
     expect(events.some(({ part }) => part.type === 'action' && part.state?.status === 'committed' && part.state.receipt?.operation === 'create_place')).toBe(true)
+    const next = fixture.repository.enqueueMessage(turn.conversationId, { clientRequestId: randomUUID(), text: 'Что изменилось?' })
+    if (next.kind !== 'accepted') throw new Error('test_setup_failed')
+    expect(fixture.repository.getContext(turn.conversationId, next.turn.id, 12).currentAction).toMatchObject({ status: 'committed', receipt: { operation: 'create_place' } })
     fixture.close()
   })
 
