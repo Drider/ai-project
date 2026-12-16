@@ -9,6 +9,11 @@ export interface AppEnv {
   corsOrigins: string[]
   gitSha: string
   photoStorageWarningBytes: number
+  assistantEnabled: boolean
+  assistantModel: string
+  embeddingModel: string | null
+  embeddingBaseURL: string
+  embeddingApiKey: string
 }
 
 function required(source: NodeJS.ProcessEnv, name: string): string {
@@ -44,6 +49,18 @@ export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     .map((origin) => origin.trim())
     .filter(Boolean)
 
+  const enabledRaw = source.ASSISTANT_ENABLED?.trim().toLowerCase() ?? 'false'
+  if (enabledRaw !== 'true' && enabledRaw !== 'false') throw new Error('Некорректная переменная ASSISTANT_ENABLED.')
+  const assistantEnabled = enabledRaw === 'true'
+  const embeddingModel = source.LLM_EMBEDDING_MODEL?.trim() || null
+  if (assistantEnabled && !embeddingModel) throw new Error('Не задана переменная LLM_EMBEDDING_MODEL.')
+  const embeddingBaseURL = source.LLM_EMBEDDING_BASE_URL?.trim() || llmBaseURL
+  try {
+    new URL(embeddingBaseURL)
+  } catch {
+    throw new Error('Некорректная переменная LLM_EMBEDDING_BASE_URL.')
+  }
+
   return {
     llmBaseURL,
     llmApiKey: required(source, 'LLM_API_KEY'),
@@ -55,5 +72,10 @@ export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     corsOrigins,
     gitSha: source.GIT_SHA?.trim() || 'dev',
     photoStorageWarningBytes: positiveInteger(source, 'PHOTO_STORAGE_WARNING_BYTES', 8_589_934_592),
+    assistantEnabled,
+    assistantModel: source.LLM_ASSISTANT_MODEL?.trim() || required(source, 'LLM_TEXT_MODEL'),
+    embeddingModel,
+    embeddingBaseURL,
+    embeddingApiKey: source.LLM_EMBEDDING_API_KEY?.trim() || required(source, 'LLM_API_KEY'),
   }
 }

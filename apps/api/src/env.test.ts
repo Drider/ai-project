@@ -22,4 +22,19 @@ describe('readEnv', () => {
     expect(env.appAccessToken).toBe(validEnv.APP_ACCESS_TOKEN)
     expect(env.photoStorageWarningBytes).toBe(8_589_934_592)
   })
+
+  it('disables assistant by default and requires embeddings config when enabled', () => {
+    expect(readEnv(validEnv).assistantEnabled).toBe(false)
+    expect(() => readEnv({ ...validEnv, ASSISTANT_ENABLED: 'true' })).toThrow(/LLM_EMBEDDING_MODEL/)
+    const enabled = readEnv({ ...validEnv, ASSISTANT_ENABLED: 'true', LLM_EMBEDDING_MODEL: 'test-embedding' })
+    expect(enabled.assistantEnabled).toBe(true)
+    expect(enabled.assistantModel).toBe('test-text')
+    expect(enabled.embeddingBaseURL).toBe(validEnv.LLM_BASE_URL)
+    expect(enabled.embeddingApiKey).toBe(validEnv.LLM_API_KEY)
+  })
+
+  it('rejects invalid assistant flags and embedding URLs', () => {
+    expect(() => readEnv({ ...validEnv, ASSISTANT_ENABLED: 'yes' })).toThrow(/ASSISTANT_ENABLED/)
+    expect(() => readEnv({ ...validEnv, LLM_EMBEDDING_BASE_URL: 'not-a-url' })).toThrow(/LLM_EMBEDDING_BASE_URL/)
+  })
 })
