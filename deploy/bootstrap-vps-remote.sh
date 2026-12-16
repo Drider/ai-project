@@ -107,7 +107,7 @@ chmod 0750 "$app_dir"
 source_next="$app_dir/source.next"
 rm -rf "$source_next"
 mkdir -m 0755 "$source_next"
-tar -xzf "$staging_dir/source.tar.gz" -C "$source_next"
+tar --warning=no-unknown-keyword -xzf "$staging_dir/source.tar.gz" -C "$source_next"
 chmod -R a+rX "$source_next"
 if [[ -d "$app_dir/source" ]]; then
   rm -rf "$app_dir/source.previous"
