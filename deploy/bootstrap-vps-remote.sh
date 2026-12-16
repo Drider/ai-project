@@ -11,8 +11,19 @@ if [[ "$staging_dir" != /tmp/gde-bootstrap-* || ! -d "$staging_dir" ]]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y ca-certificates curl fail2ban openssh-server ufw
+missing_packages=()
+for package in ca-certificates curl fail2ban openssh-server ufw; do
+  if ! dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+    missing_packages+=("$package")
+  fi
+done
+if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+  missing_packages+=(docker.io docker-compose-v2)
+fi
+if ((${#missing_packages[@]})); then
+  apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+  apt-get install -y "${missing_packages[@]}"
+fi
 
 install -o root -g root -m 0755 "$staging_dir/install-docker.sh" /usr/local/sbin/gde-install-docker
 /usr/local/sbin/gde-install-docker

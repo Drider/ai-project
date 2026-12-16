@@ -155,13 +155,15 @@ chmod 0600 "$temp_dir/.env"
 
 git -C "$repo_root" ls-files -co --exclude-standard -z \
   | COPYFILE_DISABLE=1 tar --null -czf "$temp_dir/source.tar.gz" -T -
+cp "$deploy_public_key" "$temp_dir/deploy-key.pub"
+chmod 0600 "$temp_dir/deploy-key.pub"
 
 ssh "${ssh_options[@]}" "$ssh_host" "umask 077; mkdir '$remote_dir'"
 remote_created=1
 scp "${ssh_options[@]}" \
   "$temp_dir/source.tar.gz" \
   "$temp_dir/.env" \
-  "$deploy_public_key" \
+  "$temp_dir/deploy-key.pub" \
   "$repo_root/deploy/bootstrap-vps-remote.sh" \
   "$repo_root/deploy/install-docker.sh" \
   "$repo_root/deploy/compose.yml" \
@@ -169,7 +171,7 @@ scp "${ssh_options[@]}" \
   "$ssh_host:$remote_dir/"
 
 ssh "${ssh_options[@]}" "$ssh_host" \
-  "chmod 0600 '$remote_dir/.env' '$remote_dir/deploy-key.pub'; bash '$remote_dir/bootstrap-vps-remote.sh' '$remote_dir' '$domain' '$git_sha'"
+  "chmod 0600 '$remote_dir/.env' '$remote_dir/deploy-key.pub' && bash '$remote_dir/bootstrap-vps-remote.sh' '$remote_dir' '$domain' '$git_sha'"
 remote_dir=
 remote_created=0
 
