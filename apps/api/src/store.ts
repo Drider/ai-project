@@ -8,7 +8,8 @@ import type {
   PlacePatch,
   PlaceSummary,
 } from '@gde/contracts'
-import { createInventoryService } from './inventory/service.ts'
+import { createInventoryService, type InventoryChange } from './inventory/service.ts'
+import { createRagIndexStore } from './rag/index-store.ts'
 
 export interface InventoryPlace {
   id: number
@@ -58,8 +59,10 @@ function toItem(row: ItemRow): Item {
   return { id: row.id, placeId: row.place_id, name: row.name, details: row.details }
 }
 
-export function createStore(db: Database.Database): Store {
-  const inventoryService = createInventoryService(db)
+export function createStore(db: Database.Database, onChanged?: (changes: InventoryChange[]) => void): Store {
+  const defaultIndex = onChanged ? null : createRagIndexStore(db)
+  const inventoryService = createInventoryService(db, { onChanged: onChanged ?? defaultIndex!.syncChanges })
+  defaultIndex?.syncAll()
   const getPlaceRow = db.prepare('SELECT id, name, location, hint FROM places WHERE id = ?')
   const getItems = db.prepare('SELECT id, place_id, name, details FROM items WHERE place_id = ? ORDER BY id')
   const getPhotoIds = db.prepare('SELECT id FROM photos WHERE place_id = ? ORDER BY id')
@@ -98,22 +101,26 @@ export function createStore(db: Database.Database): Store {
     getPlace,
 
     createPlace(input) {
-      const result = inventoryService.apply({ type: 'create_place', input })
-      return getPlace(result.affectedEntities[0]!.id)!
+      return db.transaction(() => {
+        const result = inventoryService.apply({ type: 'create_place', input })
+        return getPlace(result.affectedEntities[0]!.id)!
+      })()
     },
 
     updatePlace(id, patch) {
       if (!getPlaceRow.get(id)) return null
-      inventoryService.apply({ type: 'update_place', input: { placeId: id, patch } })
-      return getPlace(id)
+      return db.transaction(() => {
+        inventoryService.apply({ type: 'update_place', input: { placeId: id, patch } })
+        return getPlace(id)
+      })()
     },
 
     deletePlace(id) {
-      return inventoryService.deletePlace(id)
+      return db.transaction(() => inventoryService.deletePlace(id))()
     },
 
     addPhoto(placeId, fileName) {
-      return inventoryService.addPhoto(placeId, fileName)
+      return db.transaction(() => inventoryService.addPhoto(placeId, fileName))()
     },
 
     getPhotoFile(id) {
@@ -133,7 +140,7 @@ export function createStore(db: Database.Database): Store {
     },
 
     deletePhoto(id) {
-      return inventoryService.deletePhoto(id)
+      return db.transaction(() => inventoryService.deletePhoto(id))()
     },
 
     addItems(placeId, items) {
@@ -147,7 +154,7 @@ export function createStore(db: Database.Database): Store {
     },
 
     deleteItem(id) {
-      return inventoryService.deleteItem(id)
+      return db.transaction(() => inventoryService.deleteItem(id))()
     },
 
     inventory() {
