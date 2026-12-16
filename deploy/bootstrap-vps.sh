@@ -136,12 +136,35 @@ for key in required:
     if "\n" in values[key] or "\r" in values[key]:
         raise SystemExit("Deployment environment values must not contain line breaks.")
 
+assistant_enabled = values.get("ASSISTANT_ENABLED", "false").strip().lower() or "false"
+if assistant_enabled not in ("true", "false"):
+    raise SystemExit("ASSISTANT_ENABLED must be true or false.")
+embedding_model = values.get("LLM_EMBEDDING_MODEL", "").strip()
+if assistant_enabled == "true" and not embedding_model:
+    raise SystemExit("LLM_EMBEDDING_MODEL is required when the assistant is enabled.")
+assistant_model = values.get("LLM_ASSISTANT_MODEL", "").strip() or values["LLM_TEXT_MODEL"]
+embedding_base_url = values.get("LLM_EMBEDDING_BASE_URL", "").strip() or values["LLM_BASE_URL"]
+embedding_api_key = values.get("LLM_EMBEDDING_API_KEY", "").strip() or values["LLM_API_KEY"]
+from urllib.parse import urlparse
+for value in (values["LLM_BASE_URL"], embedding_base_url):
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise SystemExit("LLM and embedding base URLs must be valid HTTP(S) URLs.")
+for value in (assistant_enabled, assistant_model, embedding_model, embedding_base_url, embedding_api_key):
+    if "\n" in value or "\r" in value:
+        raise SystemExit("Deployment environment values must not contain line breaks.")
+
 deployment_values = {
     "API_IMAGE": f"gde-api:{git_sha}",
     "WEB_IMAGE": f"gde-web:{git_sha}",
     "DOMAIN": domain,
     "GIT_SHA": git_sha,
     **{key: values[key] for key in required},
+    "ASSISTANT_ENABLED": assistant_enabled,
+    "LLM_ASSISTANT_MODEL": assistant_model,
+    "LLM_EMBEDDING_MODEL": embedding_model,
+    "LLM_EMBEDDING_BASE_URL": embedding_base_url,
+    "LLM_EMBEDDING_API_KEY": embedding_api_key,
     "PHOTO_STORAGE_WARNING_BYTES": warning_bytes,
 }
 with open(output_path, "w", encoding="utf-8") as output:

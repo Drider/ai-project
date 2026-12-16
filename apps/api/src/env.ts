@@ -33,7 +33,7 @@ function positiveInteger(source: NodeJS.ProcessEnv, name: string, fallback: numb
 export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
   const llmBaseURL = required(source, 'LLM_BASE_URL')
   try {
-    new URL(llmBaseURL)
+    if (!['http:', 'https:'].includes(new URL(llmBaseURL).protocol)) throw new Error('invalid_protocol')
   } catch {
     throw new Error('Некорректная переменная LLM_BASE_URL.')
   }
@@ -42,6 +42,9 @@ export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
   if (appAccessToken.length < 32) throw new Error('Переменная APP_ACCESS_TOKEN должна содержать не менее 32 символов.')
   if (!/^[A-Za-z0-9._~+\/-]+=*$/u.test(appAccessToken)) {
     throw new Error('Переменная APP_ACCESS_TOKEN должна быть допустимым Bearer-токеном.')
+  }
+  for (const name of ['LLM_BASE_URL', 'LLM_API_KEY', 'LLM_VISION_MODEL', 'LLM_TEXT_MODEL', 'LLM_ASSISTANT_MODEL', 'LLM_EMBEDDING_MODEL', 'LLM_EMBEDDING_BASE_URL', 'LLM_EMBEDDING_API_KEY']) {
+    if (source[name]?.includes('\n') || source[name]?.includes('\r')) throw new Error(`Переменная ${name} не должна содержать переносы строк.`)
   }
 
   const corsOrigins = (source.CORS_ORIGINS ?? '')
@@ -56,7 +59,7 @@ export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
   if (assistantEnabled && !embeddingModel) throw new Error('Не задана переменная LLM_EMBEDDING_MODEL.')
   const embeddingBaseURL = source.LLM_EMBEDDING_BASE_URL?.trim() || llmBaseURL
   try {
-    new URL(embeddingBaseURL)
+    if (!['http:', 'https:'].includes(new URL(embeddingBaseURL).protocol)) throw new Error('invalid_protocol')
   } catch {
     throw new Error('Некорректная переменная LLM_EMBEDDING_BASE_URL.')
   }

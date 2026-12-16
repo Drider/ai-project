@@ -74,6 +74,11 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_VISION_MODEL: ${{ vars.LLM_VISION_MODEL }}
           LLM_TEXT_MODEL: ${{ vars.LLM_TEXT_MODEL }}
+          ASSISTANT_ENABLED: ${{ vars.ASSISTANT_ENABLED }}
+          LLM_ASSISTANT_MODEL: ${{ vars.LLM_ASSISTANT_MODEL }}
+          LLM_EMBEDDING_MODEL: ${{ vars.LLM_EMBEDDING_MODEL }}
+          LLM_EMBEDDING_BASE_URL: ${{ vars.LLM_EMBEDDING_BASE_URL }}
+          LLM_EMBEDDING_API_KEY: ${{ secrets.LLM_EMBEDDING_API_KEY }}
           PHOTO_STORAGE_WARNING_BYTES: ${{ vars.PHOTO_STORAGE_WARNING_BYTES }}
           APP_ACCESS_TOKEN: ${{ secrets.APP_ACCESS_TOKEN }}
 

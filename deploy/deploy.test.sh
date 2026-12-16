@@ -10,6 +10,7 @@ mkdir -p "$temp_dir/bin"
 mkdir -p "$temp_dir/deploy-tmp"
 
 invalid_key_status=0
+invalid_key_output="$temp_dir/invalid-key.log"
 TMPDIR="$temp_dir/deploy-tmp" \
 SSH_HOST='root@example.invalid' \
 SSH_PRIVATE_KEY='not a private key' \
@@ -24,10 +25,34 @@ LLM_API_KEY='test-key' \
 LLM_VISION_MODEL='test-vision' \
 LLM_TEXT_MODEL='test-text' \
 APP_ACCESS_TOKEN='test-app-access-token-at-least-32-chars' \
-  "$repo_root/deploy/deploy.sh" >/dev/null 2>&1 || invalid_key_status=$?
+  "$repo_root/deploy/deploy.sh" >"$invalid_key_output" 2>&1 || invalid_key_status=$?
 
-if [[ "$invalid_key_status" != 2 ]] || [[ -n "$(find "$temp_dir/deploy-tmp" -mindepth 1 -maxdepth 1 -name 'tmp.*' -print -quit)" ]]; then
+if [[ "$invalid_key_status" != 2 ]] \
+  || ! grep -Fxq 'SSH_PRIVATE_KEY is not a readable private key.' "$invalid_key_output" \
+  || [[ -n "$(find "$temp_dir/deploy-tmp" -mindepth 1 -maxdepth 1 -name 'tmp.*' -print -quit)" ]]; then
   printf 'Deployment did not clean up temporary files after an invalid SSH key.\n' >&2
+  exit 1
+fi
+
+missing_embedding_status=0
+TMPDIR="$temp_dir/deploy-tmp" \
+SSH_HOST='root@example.invalid' \
+SSH_PRIVATE_KEY="$(cat "$temp_dir/test-key")" \
+SSH_KNOWN_HOSTS='example.invalid ssh-ed25519 AAAATEST' \
+GITHUB_TOKEN='test-token' \
+GITHUB_ACTOR='test-user' \
+GITHUB_SHA='sha-test' \
+GITHUB_REPOSITORY='Drider/ai-project' \
+DOMAIN='example.test' \
+LLM_BASE_URL='https://llm.example.invalid/v1' \
+LLM_API_KEY='test-key' \
+LLM_VISION_MODEL='test-vision' \
+LLM_TEXT_MODEL='test-text' \
+APP_ACCESS_TOKEN='test-app-access-token-at-least-32-chars' \
+ASSISTANT_ENABLED='true' \
+  "$repo_root/deploy/deploy.sh" >/dev/null 2>&1 || missing_embedding_status=$?
+if [[ "$missing_embedding_status" != 2 ]]; then
+  printf 'Deployment accepted an enabled assistant without an embedding model.\n' >&2
   exit 1
 fi
 
@@ -92,6 +117,11 @@ LLM_API_KEY='test-key' \
 LLM_VISION_MODEL='test-vision' \
 LLM_TEXT_MODEL='test-text' \
 APP_ACCESS_TOKEN='test-app-access-token-at-least-32-chars' \
+ASSISTANT_ENABLED='true' \
+LLM_ASSISTANT_MODEL='test-assistant' \
+LLM_EMBEDDING_MODEL='test-embedding' \
+LLM_EMBEDDING_BASE_URL='https://embed.example.invalid/v1' \
+LLM_EMBEDDING_API_KEY='test-embedding-key' \
 PHOTO_STORAGE_WARNING_BYTES='1234' \
 DEPLOY_TEST_ENV_CAPTURE="$temp_dir/captured.env" \
 PATH="$temp_dir/bin:$PATH" \
@@ -101,5 +131,17 @@ if ! grep -Fxq "PHOTO_STORAGE_WARNING_BYTES='1234'" "$temp_dir/captured.env"; th
   printf 'Deployment did not preserve the configured photo warning threshold.\n' >&2
   exit 1
 fi
+
+for expected in \
+  "ASSISTANT_ENABLED='true'" \
+  "LLM_ASSISTANT_MODEL='test-assistant'" \
+  "LLM_EMBEDDING_MODEL='test-embedding'" \
+  "LLM_EMBEDDING_BASE_URL='https://embed.example.invalid/v1'" \
+  "LLM_EMBEDDING_API_KEY='test-embedding-key'"; do
+  if ! grep -Fxq "$expected" "$temp_dir/captured.env"; then
+    printf 'Deployment did not preserve an assistant setting.\n' >&2
+    exit 1
+  fi
+done
 
 printf 'Deployment script smoke test passed.\n'

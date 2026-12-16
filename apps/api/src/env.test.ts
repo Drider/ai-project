@@ -37,4 +37,10 @@ describe('readEnv', () => {
     expect(() => readEnv({ ...validEnv, ASSISTANT_ENABLED: 'yes' })).toThrow(/ASSISTANT_ENABLED/)
     expect(() => readEnv({ ...validEnv, LLM_EMBEDDING_BASE_URL: 'not-a-url' })).toThrow(/LLM_EMBEDDING_BASE_URL/)
   })
+
+  it('rejects non-HTTP model URLs and line breaks in assistant credentials', () => {
+    expect(() => readEnv({ ...validEnv, LLM_BASE_URL: 'ftp://llm.example.invalid' })).toThrow(/LLM_BASE_URL/)
+    expect(() => readEnv({ ...validEnv, ASSISTANT_ENABLED: 'true', LLM_EMBEDDING_MODEL: 'embed', LLM_EMBEDDING_API_KEY: 'secret\nnext' })).toThrow(/переносы строк/)
+    expect(() => readEnv({ ...validEnv, LLM_ASSISTANT_MODEL: 'model\rnext' })).toThrow(/переносы строк/)
+  })
 })
