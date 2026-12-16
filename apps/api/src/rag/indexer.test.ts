@@ -181,4 +181,28 @@ describe('RAG indexer', () => {
     expect(index.getStatus()).toMatchObject({ failed: 1, mode: 'building' })
     db.close()
   })
+
+  it('supersedes a failed job when its document changes so the generation can finish', async () => {
+    const db = openDatabase(':memory:')
+    const index = createRagIndexStore(db)
+    const store = createStore(db, index.syncChanges)
+    const place = store.createPlace({ name: 'Коробка RC', location: 'шкаф', hint: null })
+    const [item] = store.addItems(place.id, [{ name: 'Шестерня', details: null }])!
+    const generation = index.startGeneration('test-embed')
+    let itemJob = index.claimJob('9999-12-31T00:00:00.000Z')!
+    if (!itemJob.text.includes('Шестерня')) {
+      index.completeJob(itemJob, [1, 0])
+      itemJob = index.claimJob('9999-12-31T00:00:00.000Z')!
+    }
+    db.prepare("UPDATE rag_jobs SET status='failed' WHERE id=?").run(itemJob.id)
+    expect(index.getStatus().failed).toBe(1)
+
+    store.updateItem(item!.id, { name: 'Мотор' })
+    expect(db.prepare('SELECT status FROM rag_jobs WHERE id=?').get(itemJob.id)).toEqual({ status: 'superseded' })
+    expect(index.getStatus().failed).toBe(0)
+    const indexer = createIndexer({ index, embeddings: { embed: async () => [[1, 0]] }, clock: { now: () => '9999-12-31T00:00:00.000Z' } })
+    while (await indexer.tick(new AbortController().signal)) { /* complete current generation */ }
+    expect(index.getStatus()).toMatchObject({ generation, failed: 0, mode: 'ready' })
+    db.close()
+  })
 })
