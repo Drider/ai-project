@@ -97,7 +97,7 @@ DEPLOY_TEST_ENV_CAPTURE="$temp_dir/captured.env" \
 PATH="$temp_dir/bin:$PATH" \
   "$repo_root/deploy/deploy.sh" >/dev/null
 
-if ! rg -q "^PHOTO_STORAGE_WARNING_BYTES='1234'$" "$temp_dir/captured.env"; then
+if ! grep -Fxq "PHOTO_STORAGE_WARNING_BYTES='1234'" "$temp_dir/captured.env"; then
   printf 'Deployment did not preserve the configured photo warning threshold.\n' >&2
   exit 1
 fi
