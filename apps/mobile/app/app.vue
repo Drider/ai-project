@@ -26,11 +26,12 @@ onBeforeUnmount(() => void restoredListener?.remove())
 
 <template>
   <UApp>
-    <header v-if="$route.path !== '/token'" class="mx-auto flex w-full max-w-xl items-center justify-between gap-3 px-4 py-4">
+    <header v-if="$route.path !== '/token'" class="mobile-topbar">
       <NuxtLink to="/" class="font-semibold text-primary no-underline">Где что лежит</NuxtLink>
-      <nav class="flex gap-4 text-sm" aria-label="Главная навигация">
+      <nav class="mobile-navigation" aria-label="Главная навигация">
         <NuxtLink to="/" class="text-muted no-underline">Поиск</NuxtLink>
         <NuxtLink to="/places" class="text-muted no-underline">Коробки</NuxtLink>
+        <NuxtLink to="/assistant" class="text-muted no-underline">Помощник</NuxtLink>
       </nav>
     </header>
     <NuxtPage />

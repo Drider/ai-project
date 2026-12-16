@@ -5,6 +5,7 @@
       <nav aria-label="Главная навигация">
         <NuxtLink to="/">Поиск</NuxtLink>
         <NuxtLink to="/places">Коробки</NuxtLink>
+        <NuxtLink to="/assistant">Помощник</NuxtLink>
       </nav>
     </header>
     <NuxtPage />
