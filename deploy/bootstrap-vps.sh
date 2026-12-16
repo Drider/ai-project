@@ -68,8 +68,9 @@ if [[ -n "$(git -C "$repo_root" status --porcelain --untracked-files=normal)" ]]
   exit 2
 fi
 
-temp_dir="$(mktemp -d)"
+temp_dir="$(mktemp -d /tmp/gde.XXXXXX)"
 remote_dir="/tmp/gde-bootstrap-$$"
+remote_created=0
 deploy_ssh_options=()
 ssh_options=(
   -i "$root_key"
@@ -83,13 +84,12 @@ ssh_options=(
 )
 
 cleanup() {
+  if ((remote_created)) && [[ -n "${remote_dir:-}" ]]; then
+    ssh "${ssh_options[@]}" "$ssh_host" "rm -rf '$remote_dir'" >/dev/null 2>&1 || true
+  fi
   ssh -O exit "${ssh_options[@]}" "$ssh_host" >/dev/null 2>&1 || true
   if ((${#deploy_ssh_options[@]})); then
     ssh -O exit "${deploy_ssh_options[@]}" "deploy@$host_name" >/dev/null 2>&1 || true
-  fi
-  if [[ -n "${remote_dir:-}" ]]; then
-    ssh -i "$root_key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-      -o ConnectTimeout=5 "$ssh_host" "rm -rf '$remote_dir'" >/dev/null 2>&1 || true
   fi
   rm -rf "$temp_dir"
 }
@@ -157,6 +157,7 @@ git -C "$repo_root" ls-files -co --exclude-standard -z \
   | COPYFILE_DISABLE=1 tar --null -czf "$temp_dir/source.tar.gz" -T -
 
 ssh "${ssh_options[@]}" "$ssh_host" "umask 077; mkdir '$remote_dir'"
+remote_created=1
 scp "${ssh_options[@]}" \
   "$temp_dir/source.tar.gz" \
   "$temp_dir/.env" \
@@ -170,6 +171,7 @@ scp "${ssh_options[@]}" \
 ssh "${ssh_options[@]}" "$ssh_host" \
   "chmod 0600 '$remote_dir/.env' '$remote_dir/deploy-key.pub'; bash '$remote_dir/bootstrap-vps-remote.sh' '$remote_dir' '$domain' '$git_sha'"
 remote_dir=
+remote_created=0
 
 deploy_ssh_options=(
   -i "$deploy_key"
