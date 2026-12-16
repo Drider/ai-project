@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
+import { migrateAssistantSchema } from './migrations/002-assistant.ts'
 
-const CURRENT_SCHEMA_VERSION = 1
+const CURRENT_SCHEMA_VERSION = 2
 
 export function openDatabase(path: string): Database.Database {
   const db = new Database(path)
@@ -44,6 +45,10 @@ export function openDatabase(path: string): Database.Database {
         CREATE INDEX photos_place_id_idx ON photos(place_id, id);
       `)
       db.pragma('user_version = 1')
+    }
+    if (currentVersion < 2) {
+      migrateAssistantSchema(db)
+      db.pragma('user_version = 2')
     }
   })
   migrate()
