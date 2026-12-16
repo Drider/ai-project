@@ -87,8 +87,10 @@ export const turnView = z.object({ id: uuid, conversationId: uuid, status: turnS
 export type TurnView = z.infer<typeof turnView>
 export const conversationSummary = z.object({ id: uuid, title: z.string(), createdAt: z.string(), updatedAt: z.string(), activeTurnId: uuid.nullable(), pendingActionId: uuid.nullable() })
 export type ConversationSummary = z.infer<typeof conversationSummary>
+export const conversationListPage = z.object({ items: z.array(conversationSummary), nextCursor: z.string().nullable() })
+export type ConversationListPage = z.infer<typeof conversationListPage>
 export const assistantEventPart = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('user_message'), text: z.string() }),
+  z.object({ type: z.literal('user_message'), text: z.string(), clientRequestId: uuid.optional() }),
   z.object({ type: z.literal('assistant_reply'), reply: assistantReply }),
   z.object({ type: z.literal('tool_call'), toolCallId: z.string(), name: toolName, input: z.unknown().optional() }),
   z.object({ type: z.literal('tool_result'), toolCallId: z.string(), outcome: toolOutcome }),

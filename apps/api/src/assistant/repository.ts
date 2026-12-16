@@ -298,7 +298,7 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         db.prepare(`INSERT INTO assistant_turns (id, conversation_id, client_request_id, request_hash, input_json, status, activity, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?, ?)`)
           .run(turnId, id, input.clientRequestId, requestHash, stableJson(input), now, now)
-        appendEvent(id, turnId, { type: 'user_message', text: input.text })
+        appendEvent(id, turnId, { type: 'user_message', text: input.text, clientRequestId: input.clientRequestId })
         const title = conversation.title === 'Новый диалог' ? Array.from(input.text).slice(0, 60).join('') : conversation.title
         db.prepare('UPDATE assistant_conversations SET title=?, updated_at=? WHERE id=?').run(title, now, id)
         return { kind: 'accepted', turn: toTurn(getTurnRow(turnId)!) }

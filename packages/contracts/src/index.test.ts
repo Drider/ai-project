@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { itemPatch, placeInput, placePatch, recognizeInput, storageStatus } from './index.ts'
-import { decideActionInput, pageQuery, sendMessageInput, toolInputSchemas, toolOutputSchemas } from './assistant.ts'
+import { conversationListPage, decideActionInput, pageQuery, sendMessageInput, toolInputSchemas, toolOutputSchemas } from './assistant.ts'
 
 describe('API contracts', () => {
   it('обрезает пробелы и не принимает пустое название', () => {
@@ -46,5 +46,9 @@ describe('API contracts', () => {
       items: [{ id: 2, placeId: 1, name: 'Шестерня', details: null }],
       nextCursor: '2',
     }).success).toBe(true)
+  })
+
+  it('проверяет ответ списка диалогов', () => {
+    expect(conversationListPage.safeParse({ items: [], nextCursor: null }).success).toBe(true)
   })
 })

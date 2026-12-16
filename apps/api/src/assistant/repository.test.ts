@@ -45,13 +45,14 @@ describe('assistant repository', () => {
     expect(first.claimTurn()).toBeNull()
     second.appendEvents(firstTurn.turn.id, [{ type: 'assistant_reply', reply: { kind: 'answer', text: 'Нашёл коробку.', sources: [] } }])
     second.finishTurn(firstTurn.turn.id, 'completed')
-    const secondTurn = first.enqueueMessage(conversation.id, message('Что ещё лежит рядом?'))
+    const secondMessage = message('Что ещё лежит рядом?')
+    const secondTurn = first.enqueueMessage(conversation.id, secondMessage)
     expect(secondTurn.kind).toBe('accepted')
 
     const firstPage = second.getConversation(conversation.id, { limit: 2 })!
     expect(firstPage.events.map(({ sequence }) => sequence)).toEqual([2, 3])
     expect(firstPage.events[0]?.part.type).toBe('assistant_reply')
-    expect(firstPage.events[1]?.part).toEqual({ type: 'user_message', text: 'Что ещё лежит рядом?' })
+    expect(firstPage.events[1]?.part).toEqual({ type: 'user_message', text: 'Что ещё лежит рядом?', clientRequestId: secondMessage.clientRequestId })
     expect(firstPage.nextCursor).toBeTruthy()
     const olderPage = second.getConversation(conversation.id, { cursor: firstPage.nextCursor!, limit: 2 })!
     expect(olderPage.events.map(({ sequence }) => sequence)).toEqual([1])
