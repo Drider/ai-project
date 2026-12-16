@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { itemPatch, placeInput, placePatch, recognizeInput, storageStatus } from './index.ts'
+import { decideActionInput, sendMessageInput, toolInputSchemas } from './assistant.ts'
 
 describe('API contracts', () => {
   it('обрезает пробелы и не принимает пустое название', () => {
@@ -18,5 +19,15 @@ describe('API contracts', () => {
 
   it('ограничивает распознавание шестью фото', () => {
     expect(recognizeInput.safeParse({ photoIds: [1, 2, 3, 4, 5, 6, 7] }).success).toBe(false)
+  })
+
+  it('не принимает аргументы изменения в решении по карточке', () => {
+    expect(decideActionInput.safeParse({ decision: 'confirm', input: { name: 'Подмена' } }).success).toBe(false)
+  })
+
+  it('ограничивает сообщение и запрещает перенос через update_item', () => {
+    expect(sendMessageInput.safeParse({ clientRequestId: '4a22cb40-7e08-4b9e-933b-31fefbb54a1c', text: 'x'.repeat(2000) }).success).toBe(true)
+    expect(sendMessageInput.safeParse({ clientRequestId: '4a22cb40-7e08-4b9e-933b-31fefbb54a1c', text: 'x'.repeat(2001) }).success).toBe(false)
+    expect(toolInputSchemas.update_item.safeParse({ itemId: 1, patch: { placeId: 2 } }).success).toBe(false)
   })
 })

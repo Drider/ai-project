@@ -133,3 +133,5 @@ export const apiError = z.object({
   message: z.string(),
 })
 export type ApiError = z.infer<typeof apiError>
+
+export * from './assistant.ts'
