@@ -45,10 +45,25 @@ key_file="$temp_dir/id_deploy"
 known_hosts_file="$temp_dir/known_hosts"
 env_file="$temp_dir/.env"
 registry_logged_in=0
+ssh_options=(
+  -i "$key_file"
+  -o BatchMode=yes
+  -o IdentitiesOnly=yes
+  -o StrictHostKeyChecking=yes
+  -o UserKnownHostsFile="$known_hosts_file"
+  -o GlobalKnownHostsFile=/dev/null
+  -o ConnectTimeout=15
+  -o ControlMaster=auto
+  -o ControlPersist=300
+  -o ControlPath="$temp_dir/ssh-%C"
+)
 
 cleanup() {
   if (( registry_logged_in )); then
     ssh -T "${ssh_options[@]}" "$SSH_HOST" 'docker logout ghcr.io >/dev/null 2>&1 || true' || true
+  fi
+  if [[ -f "$key_file" && -f "$known_hosts_file" ]]; then
+    ssh -O exit "${ssh_options[@]}" "$SSH_HOST" >/dev/null 2>&1 || true
   fi
   rm -rf "$temp_dir"
 }
@@ -62,16 +77,6 @@ if ! ssh-keygen -y -f "$key_file" >/dev/null 2>&1; then
   printf 'SSH_PRIVATE_KEY is not a readable private key.\n' >&2
   exit 2
 fi
-
-ssh_options=(
-  -i "$key_file"
-  -o BatchMode=yes
-  -o IdentitiesOnly=yes
-  -o StrictHostKeyChecking=yes
-  -o UserKnownHostsFile="$known_hosts_file"
-  -o GlobalKnownHostsFile=/dev/null
-  -o ConnectTimeout=15
-)
 
 image_repository="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
 api_image="$image_repository-api:$GITHUB_SHA"
