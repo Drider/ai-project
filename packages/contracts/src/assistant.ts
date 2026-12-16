@@ -92,7 +92,7 @@ export const assistantEventPart = z.discriminatedUnion('type', [
   z.object({ type: z.literal('assistant_reply'), reply: assistantReply }),
   z.object({ type: z.literal('tool_call'), toolCallId: z.string(), name: toolName }),
   z.object({ type: z.literal('tool_result'), toolCallId: z.string(), outcome: toolOutcome }),
-  z.object({ type: z.literal('action'), actionId: uuid }),
+  z.object({ type: z.literal('action'), actionId: uuid, state: actionView.optional() }),
   z.object({ type: z.literal('notice'), code: z.string(), text: z.string() }),
 ])
 export type AssistantEventPart = z.infer<typeof assistantEventPart>
