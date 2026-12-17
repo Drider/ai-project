@@ -20,6 +20,9 @@ export type EventRecord = {
   diagnosticCode?: string | null
   inputText?: string | null
   outputText?: string | null
+  rawRequest?: string | null
+  rawResponse?: string | null
+  rawError?: string | null
 }
 
 export function openTelemetryStore(path: string) {
@@ -31,7 +34,7 @@ export function openTelemetryStore(path: string) {
     status TEXT NOT NULL, duration_ms INTEGER, input_tokens INTEGER, output_tokens INTEGER,
     cost_rub REAL, cost_quality TEXT NOT NULL, tool_name TEXT,
     phase TEXT, error_code TEXT, diagnostic_code TEXT,
-    input_text TEXT, output_text TEXT
+    input_text TEXT, output_text TEXT, raw_request TEXT, raw_response TEXT, raw_error TEXT
   );
   CREATE INDEX IF NOT EXISTS events_started_idx ON events(started_at);
   CREATE INDEX IF NOT EXISTS events_trace_idx ON events(trace_id);
@@ -43,10 +46,13 @@ export function openTelemetryStore(path: string) {
   if(!columns.some(column=>column.name==='phase')) db.exec('ALTER TABLE events ADD COLUMN phase TEXT')
   if(!columns.some(column=>column.name==='error_code')) db.exec('ALTER TABLE events ADD COLUMN error_code TEXT')
   if(!columns.some(column=>column.name==='diagnostic_code')) db.exec('ALTER TABLE events ADD COLUMN diagnostic_code TEXT')
-  const insert = db.prepare(`INSERT INTO events(event_id,trace_id,started_at,finished_at,source,operation,model,status,duration_ms,input_tokens,output_tokens,cost_rub,cost_quality,tool_name,phase,error_code,diagnostic_code,input_text,output_text)
-    VALUES (@eventId,@traceId,@startedAt,@finishedAt,@source,@operation,@model,@status,@durationMs,@inputTokens,@outputTokens,@costRub,@costQuality,@toolName,@phase,@errorCode,@diagnosticCode,@inputText,@outputText)
-    ON CONFLICT(event_id) DO UPDATE SET finished_at=excluded.finished_at,status=excluded.status,duration_ms=excluded.duration_ms,input_tokens=excluded.input_tokens,output_tokens=excluded.output_tokens,cost_rub=excluded.cost_rub,cost_quality=excluded.cost_quality,tool_name=excluded.tool_name,phase=excluded.phase,error_code=excluded.error_code,diagnostic_code=excluded.diagnostic_code,input_text=excluded.input_text,output_text=excluded.output_text`)
-  const insertBatch = db.transaction((events: EventRecord[]) => events.forEach((event) => insert.run({phase:null,errorCode:null,diagnosticCode:null,inputText:null,outputText:null,...event})))
+  if(!columns.some(column=>column.name==='raw_request')) db.exec('ALTER TABLE events ADD COLUMN raw_request TEXT')
+  if(!columns.some(column=>column.name==='raw_response')) db.exec('ALTER TABLE events ADD COLUMN raw_response TEXT')
+  if(!columns.some(column=>column.name==='raw_error')) db.exec('ALTER TABLE events ADD COLUMN raw_error TEXT')
+  const insert = db.prepare(`INSERT INTO events(event_id,trace_id,started_at,finished_at,source,operation,model,status,duration_ms,input_tokens,output_tokens,cost_rub,cost_quality,tool_name,phase,error_code,diagnostic_code,input_text,output_text,raw_request,raw_response,raw_error)
+    VALUES (@eventId,@traceId,@startedAt,@finishedAt,@source,@operation,@model,@status,@durationMs,@inputTokens,@outputTokens,@costRub,@costQuality,@toolName,@phase,@errorCode,@diagnosticCode,@inputText,@outputText,@rawRequest,@rawResponse,@rawError)
+    ON CONFLICT(event_id) DO UPDATE SET finished_at=excluded.finished_at,status=excluded.status,duration_ms=excluded.duration_ms,input_tokens=excluded.input_tokens,output_tokens=excluded.output_tokens,cost_rub=excluded.cost_rub,cost_quality=excluded.cost_quality,tool_name=excluded.tool_name,phase=excluded.phase,error_code=excluded.error_code,diagnostic_code=excluded.diagnostic_code,input_text=excluded.input_text,output_text=excluded.output_text,raw_request=excluded.raw_request,raw_response=excluded.raw_response,raw_error=excluded.raw_error`)
+  const insertBatch = db.transaction((events: EventRecord[]) => events.forEach((event) => insert.run({phase:null,errorCode:null,diagnosticCode:null,inputText:null,outputText:null,rawRequest:null,rawResponse:null,rawError:null,...event})))
   return {
     insert(events: EventRecord[]) { insertBatch(events) },
     summary(from: string, to: string) {
@@ -63,7 +69,7 @@ export function openTelemetryStore(path: string) {
       const field = sort === 'cost' ? 'cost_rub' : 'duration_ms'
       return db.prepare(`SELECT event_id eventId,trace_id traceId,started_at startedAt,source,operation,model,status,duration_ms durationMs,input_tokens inputTokens,output_tokens outputTokens,cost_rub costRub,cost_quality costQuality,phase,error_code errorCode,diagnostic_code diagnosticCode FROM events WHERE started_at>=? AND started_at<? AND model!='none' AND operation!='assistant_diagnostic' AND ${field} IS NOT NULL ORDER BY ${field} DESC LIMIT ?`).all(from,to,limit)
     },
-    trace(id: string) { return db.prepare(`SELECT event_id eventId,trace_id traceId,started_at startedAt,finished_at finishedAt,source,operation,model,status,duration_ms durationMs,input_tokens inputTokens,output_tokens outputTokens,cost_rub costRub,cost_quality costQuality,tool_name toolName,phase,error_code errorCode,diagnostic_code diagnosticCode,input_text inputText,output_text outputText FROM events WHERE trace_id=? ORDER BY started_at,event_id`).all(id) },
+    trace(id: string) { return db.prepare(`SELECT event_id eventId,trace_id traceId,started_at startedAt,finished_at finishedAt,source,operation,model,status,duration_ms durationMs,input_tokens inputTokens,output_tokens outputTokens,cost_rub costRub,cost_quality costQuality,tool_name toolName,phase,error_code errorCode,diagnostic_code diagnosticCode,input_text inputText,output_text outputText,raw_request rawRequest,raw_response rawResponse,raw_error rawError FROM events WHERE trace_id=? ORDER BY started_at,event_id`).all(id) },
     errors(from: string, to: string, limit: number) { return db.prepare(`SELECT event_id eventId,trace_id traceId,started_at startedAt,source,operation,model,status,duration_ms durationMs,tool_name toolName,phase,error_code errorCode,diagnostic_code diagnosticCode FROM events WHERE started_at>=? AND started_at<? AND status='error' AND error_code IS NOT NULL ORDER BY started_at DESC,event_id DESC LIMIT ?`).all(from,to,limit) },
     recent(from: string) { return db.prepare(`SELECT source,operation,status,cost_rub costRub,started_at startedAt FROM events WHERE started_at>=? AND operation NOT IN ('tool','assistant_diagnostic') ORDER BY started_at DESC LIMIT 1000`).all(from) },
     getSetting(key: string) { return db.prepare('SELECT value FROM settings WHERE key=?').get(key) as { value: string } | undefined },
@@ -73,6 +79,7 @@ export function openTelemetryStore(path: string) {
     prune(before: string) {
       const deleted=db.prepare('DELETE FROM events WHERE started_at<?').run(before).changes
       db.prepare(`UPDATE events SET input_text=NULL,output_text=NULL WHERE started_at<?`).run(new Date(Date.now()-7*86400000).toISOString())
+      db.prepare(`UPDATE events SET raw_request=NULL,raw_response=NULL,raw_error=NULL WHERE started_at<?`).run(new Date(Date.now()-7*86400000).toISOString())
       return deleted
     },
     close() { db.close() },

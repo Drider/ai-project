@@ -64,9 +64,15 @@ async function settings(store:Store) {
     [{text:`Бюджет: ${s.budgetRub} ₽`,callback_data:'set:budgetRub'}],
     [{text:`Ошибки подряд: ${s.consecutiveFailures}`,callback_data:'set:consecutiveFailures'},{text:`Доля: ${s.errorRatePercent}%`,callback_data:'set:errorRatePercent'}],
     [{text:`Окно: ${s.errorWindowMinutes} мин`,callback_data:'set:errorWindowMinutes'},{text:`Минимум: ${s.minimumCalls}`,callback_data:'set:minimumCalls'}],
-    [{text:`Тексты: ${s.captureContent?'вкл':'выкл'}`,callback_data:'set:captureContent'}],
+    [{text:`Тексты: ${s.captureContent?'вкл':'выкл'}`,callback_data:'set:captureContent'},{text:`Raw логи: ${s.captureRaw?'вкл':'выкл'}`,callback_data:'set:captureRaw'}],
   ]}
-  return {text:'Настройки наблюдателя. Нажмите параметр, чтобы изменить его; захват текстов запросов и ответов по умолчанию выключен.',keyboard}
+  return {text:'Настройки наблюдателя. Захват текстов и raw-трассировок по умолчанию выключен.',keyboard}
+}
+async function traceReport(traceId:string) {
+  const result=await monitoring(`/internal/traces/${encodeURIComponent(traceId)}`)
+  const events=result.events as Array<Record<string,unknown>>
+  if(!events.length)return `Для trace ${traceId} событий нет.`
+  return `Raw trace ${traceId}\n${JSON.stringify(events,null,2)}`
 }
 async function answerQuestion(question:string,context:string) {
   if(!llmURL||!llmKey||!observerModel) return `По данным мониторинга за выбранный период:\n${context}`
@@ -91,7 +97,7 @@ async function handle(update:Update,store:Store) {
     if(pendingSetting) {
       const key=pendingSetting
       pendingSetting=null
-      if(key==='captureContent') {
+      if(key==='captureContent'||key==='captureRaw') {
         if(text.toLowerCase()!=='да') return send(message.chat.id,'Сохранение текстов не включено.')
         await monitoring('/internal/settings','PUT',{key,value:true})
       } else {
@@ -102,7 +108,7 @@ async function handle(update:Update,store:Store) {
       const refreshed=await settings(store)
       return send(message.chat.id,`Настройка сохранена.\n${refreshed.text}`,refreshed.keyboard)
     }
-    if(text==='/start'||text==='/help') return send(message.chat.id,'Наблюдатель сервиса готов. Команды: /status, /report, /errors, /settings. Можно спросить о расходах и запросах.')
+    if(text==='/start'||text==='/help') return send(message.chat.id,'Наблюдатель сервиса готов. Команды: /status, /report, /errors, /trace <traceId>, /settings. Можно спросить о расходах и запросах.')
     if(text==='/settings') {const s=await settings(store);return send(message.chat.id,s.text,s.keyboard)}
     if(text==='/status') {
       try {const health=await fetch(`${apiURL}/health`);const s=await monitoring('/internal/settings');return send(message.chat.id,`Monitoring API: ${health.ok?'работает':'недоступен'}\nБюджет: ${s.budgetRub} ₽/сутки\nПорог: ${s.consecutiveFailures} ошибок подряд или ${s.errorRatePercent}% за ${s.errorWindowMinutes} мин при ${s.minimumCalls}+ вызовах.`)}
@@ -110,6 +116,11 @@ async function handle(update:Update,store:Store) {
     }
     if(text==='/report') {const {start,end}=dates();return send(message.chat.id,await report(new Date(start.getTime()-86400000),start))}
     if(text==='/errors') return send(message.chat.id,await errorsReport())
+    if(text.startsWith('/trace ')) {
+      const traceId=text.slice('/trace '.length).trim()
+      if(!/^[a-zA-Z0-9._:-]{1,100}$/u.test(traceId)) return send(message.chat.id,'Формат: /trace <traceId>')
+      return send(message.chat.id,await traceReport(traceId))
+    }
     if(text) {
       const {start,end}=dates()
       const period=/недел|week/iu.test(text)?7:1
@@ -120,9 +131,17 @@ async function handle(update:Update,store:Store) {
   const callback=update.callback_query
   if(callback&&callback.from.id===ownerId&&callback.message?.chat.id===allowedChatId&&callback.data?.startsWith('set:')) {
     const key=callback.data.slice(4)
-    if(key==='captureContent') {
+    if(key==='captureContent'||key==='captureRaw') {
       const current=await monitoring('/internal/settings')
-      if(!current.captureContent) {pendingSetting=key;await telegram('answerCallbackQuery',{callback_query_id:callback.id,text:'Отправьте «да», чтобы включить сохранение текстов.'});return send(allowedChatId,'Внимание: текст запросов и ответов будет сохраняться 7 дней. Отправьте «да» для подтверждения.')}
+      const isEnabled=key==='captureRaw'?current.captureRaw:current.captureContent
+      if(!isEnabled) {
+        pendingSetting=key
+        const prompt=key==='captureRaw'
+          ? 'В raw сохраняются исходные тела запросов и ответов модели, включая контекст и вызовы инструментов. Данные могут содержать сведения инвентаря; секреты редактируются, срок хранения — 7 дней. Отправьте «да» для включения.'
+          : 'Текст запросов и ответов будет сохраняться 7 дней. Отправьте «да» для подтверждения.'
+        await telegram('answerCallbackQuery',{callback_query_id:callback.id,text:'Отправьте «да», чтобы включить сбор.'})
+        return send(allowedChatId,prompt)
+      }
       await monitoring('/internal/settings','PUT',{key,value:false})
     } else {
       const labels:Record<string,string>={budgetRub:'бюджет',consecutiveFailures:'ошибки подряд',errorRatePercent:'доля ошибок',errorWindowMinutes:'окно ошибок',minimumCalls:'минимум вызовов'}

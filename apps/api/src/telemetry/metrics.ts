@@ -53,12 +53,12 @@ function record(model: string, operation: Operation, outcome: Outcome, durationS
   if (cost !== undefined) costs.set(key(model, operation), (costs.get(key(model, operation)) ?? 0) + cost)
 }
 
-function redactedText(value:string) {
+function redactedText(value:string, limit=16384) {
   return value.replace(/\bBearer\s+[^\s"'<>]+/giu,'Bearer [redacted]')
     .replace(/(["']?(?:x-?api[_-]?key|api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|token|client[_-]?secret|secret|password|cookie|set-cookie)["']?\s*[:=]\s*)["'][^"']*["']/giu,'$1"[redacted]"')
     .replace(/(["']?(?:x-?api[_-]?key|api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|token|client[_-]?secret|secret|password|cookie|set-cookie)["']?\s*[:=]\s*)[^\s,;"'&]+/giu,'$1[redacted]')
     .replace(/([?&](?:api[_-]?key|access[_-]?token|authorization|token)=)[^&\s]+/giu,'$1[redacted]')
-    .slice(0,16384)
+    .slice(0,limit)
 }
 function sanitizeDiagnosticValue(value: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof value === 'string') return redactedText(value)
@@ -71,9 +71,12 @@ function sanitizeDiagnosticValue(value: unknown, seen = new WeakSet<object>()): 
     return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, sensitiveKey.test(key) ? '[redacted]' : sanitizeDiagnosticValue(entry, seen)]))
   } finally { seen.delete(value) }
 }
-function diagnosticText(value: unknown): string | null {
+function diagnosticText(value: unknown, limit = 16384): string | null {
   if (value === undefined) return null
-  try { return redactedText(JSON.stringify(sanitizeDiagnosticValue(value)) ?? String(value)) } catch { return '[unserializable]' }
+  try {
+    const text=redactedText(JSON.stringify(sanitizeDiagnosticValue(value)) ?? String(value),Number.MAX_SAFE_INTEGER)
+    return text.length<=limit?text:`${text.slice(0,limit-15)}...[truncated]`
+  } catch { return '[unserializable]' }
 }
 function promptText(prompt:unknown) {
   if(!Array.isArray(prompt))return null
@@ -93,15 +96,19 @@ function resultText(content:unknown) {
   const parts=content.filter((item):item is {type:string;text:string}=>Boolean(item&&typeof item==='object'&&(item as {type?:unknown}).type==='text'&&typeof (item as {text?:unknown}).text==='string')).map(item=>item.text)
   return parts.length?redactedText(parts.join('\n')):null
 }
-async function sendEvent(event: Record<string, unknown>, content?:{inputText:string|null;outputText:string|null}) {
+type EventDetails = {inputText?:string|null;outputText?:string|null;rawRequest?:string|null;rawResponse?:string|null;rawError?:string|null}
+async function sendEvent(event: Record<string, unknown>, content?:EventDetails) {
   if(eventSink) {
     const baseURL=process.env.MONITORING_API_URL
     const token=process.env.MONITORING_API_TOKEN
     if(content&&baseURL&&token) {
       try {
         const response=await fetch(`${baseURL}/internal/settings/collection`,{headers:{authorization:`Bearer ${token}`},signal:AbortSignal.timeout(1000)})
-        const settings=await response.json() as {captureContent?:boolean}
-        if(response.ok&&settings.captureContent)Object.assign(event,content)
+        const settings=await response.json() as {captureContent?:boolean;captureRaw?:boolean}
+        if(response.ok) {
+          if(settings.captureContent) Object.assign(event,{inputText:content.inputText,outputText:content.outputText})
+          if(settings.captureRaw) Object.assign(event,{rawRequest:content.rawRequest,rawResponse:content.rawResponse,rawError:content.rawError})
+        }
       }catch{}
     }
     try { eventSink(event) } catch { /* telemetry must not change the service response */ }
@@ -120,7 +127,7 @@ async function sendEvent(event: Record<string, unknown>, content?:{inputText:str
   } catch { /* telemetry must not change the service response */ }
 }
 
-function emitModelEvent(model: string, operation: Operation, status: Outcome, startedAt: string, durationMs: number, usage?: { inputTokens?: number; outputTokens?: number }, cost?: number, content?:{inputText:string|null;outputText:string|null}, errorCode?: string) {
+function emitModelEvent(model: string, operation: Operation, status: Outcome, startedAt: string, durationMs: number, usage?: { inputTokens?: number; outputTokens?: number }, cost?: number, content?:EventDetails, errorCode?: string) {
   const eventId = crypto.randomUUID()
   void sendEvent({
     eventId, traceId: traceContext.getStore() ?? eventId, startedAt, finishedAt: new Date().toISOString(), source: 'service', operation, model,
@@ -140,12 +147,15 @@ export function createModelMetricsMiddleware(operation: Operation) {
         const result = await doGenerate()
         const usage = result.usage as { inputTokens?: number; outputTokens?: number; totalTokens?: number }
         record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage, findReportedCost(result.providerMetadata))
-        emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage, findReportedCost(result.providerMetadata),{inputText:promptText(params.prompt),outputText:resultText(result.content)})
+        const rawRequest={source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params}
+        const rawResponse=result.response?.body===undefined?{source:'sdk_result',content:result.content,usage:result.usage,finishReason:result.finishReason,providerMetadata:result.providerMetadata}:{source:'provider_response_body',body:result.response.body}
+        emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage, findReportedCost(result.providerMetadata),{inputText:promptText(params.prompt),outputText:resultText(result.content),rawRequest:diagnosticText(rawRequest,65536),rawResponse:diagnosticText(rawResponse,65536)})
         return result
       } catch (error) {
         record(model.modelId, operation, 'error', (performance.now() - started) / 1000)
         const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-        emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started, undefined, undefined, undefined, timedOut ? 'provider_timeout' : 'provider_error')
+        const rawError=error&&typeof error==='object'?error as Record<string,unknown>:{}
+        emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started, undefined, undefined, {rawRequest:diagnosticText({source:rawError.requestBodyValues===undefined?'sdk_call_parameters':'provider_request_body_values',body:rawError.requestBodyValues??params},65536),rawError:diagnosticText({name:rawError.name,message:rawError.message,statusCode:rawError.statusCode,isRetryable:rawError.isRetryable,url:rawError.url,responseBody:rawError.responseBody,cause:rawError.cause},65536)}, timedOut ? 'provider_timeout' : 'provider_error')
         throw error
       }
     },
@@ -154,20 +164,32 @@ export function createModelMetricsMiddleware(operation: Operation) {
       const startedAt = new Date().toISOString()
       try {
         const result = await doStream()
+        const rawParts: unknown[]=[]
+        let rawPartLength=0
+        let finished=false
         const stream = result.stream.pipeThrough(new TransformStream({
           transform(part, controller) {
+            if(rawPartLength<65536) {
+              rawParts.push(part)
+              rawPartLength+=JSON.stringify(part).length
+            }
             if (part.type === 'finish') {
+              finished=true
               const usage = part.totalUsage as { inputTokens?: number; outputTokens?: number; totalTokens?: number } | undefined
               record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage)
-              emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage,undefined,{inputText:promptText(params.prompt),outputText:null})
+              emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage,undefined,{inputText:promptText(params.prompt),outputText:null,rawRequest:diagnosticText({source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params},65536),rawResponse:diagnosticText({source:'sdk_stream_parts',parts:rawParts},65536)})
             }
             controller.enqueue(part)
           },
-          flush() {},
+          flush() {
+            if(!finished) emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started,undefined,undefined,{rawRequest:diagnosticText({source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params},65536),rawResponse:diagnosticText({source:'sdk_stream_parts',parts:rawParts},65536),rawError:'stream_ended_without_finish'},'provider_error')
+          },
         }))
         return { ...result, stream }
       } catch (error) {
         record(model.modelId, operation, 'error', (performance.now() - started) / 1000)
+        const rawError=error&&typeof error==='object'?error as Record<string,unknown>:{}
+        emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started, undefined, undefined, {rawRequest:diagnosticText({source:rawError.requestBodyValues===undefined?'sdk_call_parameters':'provider_request_body_values',body:rawError.requestBodyValues??params},65536),rawError:diagnosticText({name:rawError.name,message:rawError.message,statusCode:rawError.statusCode,isRetryable:rawError.isRetryable,url:rawError.url,responseBody:rawError.responseBody,cause:rawError.cause},65536)}, 'provider_error')
         throw error
       }
     },
@@ -192,7 +214,7 @@ export function recordToolMetrics(name: string, outcome: string, durationSeconds
   durations.set(histogramKey, histogram)
   const eventId = crypto.randomUUID()
   const timestamp = new Date().toISOString()
-  void sendEvent({ eventId, traceId: traceId ?? traceContext.getStore() ?? eventId, startedAt: timestamp, finishedAt: timestamp, source: 'service', operation: 'tool', model: 'none', status: outcome, durationMs: Math.round(durationSeconds*1000), inputTokens: null, outputTokens: null, costRub: null, costQuality: 'unknown', toolName: name, phase: 'tool_execution', errorCode: errorCode ?? null, diagnosticCode: null }, { inputText: diagnosticText(input), outputText: diagnosticText(output) })
+  void sendEvent({ eventId, traceId: traceId ?? traceContext.getStore() ?? eventId, startedAt: timestamp, finishedAt: timestamp, source: 'service', operation: 'tool', model: 'none', status: outcome, durationMs: Math.round(durationSeconds*1000), inputTokens: null, outputTokens: null, costRub: null, costQuality: 'unknown', toolName: name, phase: 'tool_execution', errorCode: errorCode ?? null, diagnosticCode: null }, { inputText: diagnosticText(input), outputText: diagnosticText(output),rawRequest:diagnosticText(input,65536),rawResponse:diagnosticText(output,65536) })
 }
 
 export function recordAssistantFailure(input: {

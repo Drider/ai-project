@@ -24,6 +24,7 @@ const eventSchema = z.object({
   errorCode: z.string().regex(/^[A-Za-z0-9._-]+$/u).max(80).nullable().optional(),
   diagnosticCode: z.string().regex(/^[A-Za-z0-9._-]+$/u).max(80).nullable().optional(),
   inputText: z.string().max(16384).nullable().optional(), outputText: z.string().max(16384).nullable().optional(),
+  rawRequest: z.string().max(65536).nullable().optional(), rawResponse: z.string().max(65536).nullable().optional(), rawError: z.string().max(65536).nullable().optional(),
 })
 const eventsSchema = z.array(eventSchema).min(1).max(500)
 const range = z.object({ from: z.string().datetime(), to: z.string().datetime() })
@@ -54,7 +55,7 @@ const api = new Hono()
     return c.json({ from:parsed.data.from,to:parsed.data.to,rows:store.errors(parsed.data.from,parsed.data.to,parsed.data.limit) })
   })
   .get('/internal/traces/:id', (c) => c.json({ traceId:c.req.param('id'),events:store.trace(c.req.param('id')) }))
-  .get('/internal/settings/collection', (c) => c.json({ captureContent: store.getSetting('captureContent')?.value === 'true', version: store.getSetting('version')?.value ?? '1' }))
+  .get('/internal/settings/collection', (c) => c.json({ captureContent: store.getSetting('captureContent')?.value === 'true', captureRaw: store.getSetting('captureRaw')?.value === 'true', version: store.getSetting('version')?.value ?? '1' }))
   .get('/internal/settings', (c) => c.json({
     budgetRub: Number(store.getSetting('budgetRub')?.value ?? '500'),
     consecutiveFailures: Number(store.getSetting('consecutiveFailures')?.value ?? '3'),
@@ -62,12 +63,13 @@ const api = new Hono()
     errorWindowMinutes: Number(store.getSetting('errorWindowMinutes')?.value ?? '5'),
     minimumCalls: Number(store.getSetting('minimumCalls')?.value ?? '20'),
     captureContent: store.getSetting('captureContent')?.value === 'true',
+    captureRaw: store.getSetting('captureRaw')?.value === 'true',
   }))
   .put('/internal/settings', async (c) => {
     const body = await c.req.json().catch(() => null)
-    const parsed = z.object({ key: z.enum(['budgetRub','consecutiveFailures','errorRatePercent','errorWindowMinutes','minimumCalls','captureContent']), value: z.union([z.number(),z.boolean()]) }).safeParse(body)
+    const parsed = z.object({ key: z.enum(['budgetRub','consecutiveFailures','errorRatePercent','errorWindowMinutes','minimumCalls','captureContent','captureRaw']), value: z.union([z.number(),z.boolean()]) }).safeParse(body)
     if (!parsed.success) return c.json({error:'invalid_setting'},400)
-    if (parsed.data.key==='captureContent') store.setSetting(parsed.data.key,String(parsed.data.value))
+    if (parsed.data.key==='captureContent'||parsed.data.key==='captureRaw') store.setSetting(parsed.data.key,String(parsed.data.value))
     else {
       const bounds: Record<string,[number,number]> = { budgetRub:[1,100000], consecutiveFailures:[1,20], errorRatePercent:[1,100], errorWindowMinutes:[1,60], minimumCalls:[1,10000] }
       const [min,max] = bounds[parsed.data.key]!
