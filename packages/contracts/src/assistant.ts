@@ -72,7 +72,9 @@ export type CountResult = z.infer<typeof countResult>
 
 export const actionView = z.object({ id: uuid, conversationId: uuid, type: actionType, status: actionStatus, createdAt: z.string(), expiresAt: z.string(), preview: z.record(z.string(), z.unknown()), receipt: z.record(z.string(), z.unknown()).optional(), error: z.record(z.string(), z.unknown()).optional() })
 export type ActionView = z.infer<typeof actionView>
-export const assistantReply = z.object({ kind: z.enum(['answer', 'clarification']), text: z.string().trim().min(1).max(4000), sources: z.array(sourceRef) }).strict()
+export const assistantReply = z.object({ kind: z.enum(['answer', 'clarification', 'unsupported']), text: z.string().trim().min(1).max(4000), sources: z.array(sourceRef) }).strict().superRefine((reply, context) => {
+  if (reply.kind === 'unsupported' && reply.sources.length > 0) context.addIssue({ code: 'custom', message: 'Unsupported replies cannot cite inventory records.', path: ['sources'] })
+})
 export type AssistantReply = z.infer<typeof assistantReply>
 
 export const toolOutcome = z.discriminatedUnion('status', [

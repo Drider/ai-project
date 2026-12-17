@@ -77,8 +77,13 @@ GitHub Actions запускается при push в `main`: проверяет 
 | `LLM_ASSISTANT_MODEL` | ID модели помощника; по умолчанию `LLM_TEXT_MODEL` |
 | `LLM_EMBEDDING_MODEL` | ID embedding-модели; обязателен, если помощник включён |
 | `LLM_EMBEDDING_BASE_URL` | URL embedding API; по умолчанию `LLM_BASE_URL` |
+| `GRAFANA_ADMIN_USER` | Имя администратора Grafana; необязательно, по умолчанию `admin` |
 
 Необязательный GitHub Secret `LLM_EMBEDDING_API_KEY` задаёт отдельный ключ embedding API; без него используется `LLM_API_KEY`.
+Для мониторинга перед первым deploy задайте GitHub Secrets `GRAFANA_ADMIN_PASSWORD` (не короче 24 символов) и `MONITORING_API_TOKEN` (случайная строка не короче 32 символов). Для интерактивного ввода без значения в истории shell используйте `gh secret set GRAFANA_ADMIN_PASSWORD --repo Drider/ai-project` и `gh secret set MONITORING_API_TOKEN --repo Drider/ai-project`; CLI запросит значения скрытым вводом. Первый секрет задаёт пароль входа Grafana. При желании задайте Variable `GRAFANA_ADMIN_USER`.
+
+После deploy Grafana доступна по `https://<DOMAIN>/monitoring/`; Prometheus доступен только во внутренней Docker-сети. Compose автоматически разворачивает Prometheus, Grafana и node-exporter с dashboard здоровья VPS и LLM использования. API выдаёт метрики на внутреннем `/metrics`; накопительные LLM counters сбрасываются при перезапуске API и пригодны для оперативных графиков. Точная история и списки вызовов хранятся отдельно в SQLite мониторинга. Observer предоставляет закрытый API приёма событий, сводки за период, топ запросов и настройки порогов.
+Telegram-настройки: Secret `TELEGRAM_BOT_TOKEN` (токен `@ariadna_monitoring_bot`), необязательные Variables `TELEGRAM_OWNER_ID` и `TELEGRAM_CHAT_ID` (по умолчанию оба `159769594`), необязательная Variable `OBSERVER_MODEL`. Пока токен не задан, контейнер Observer запускается без Telegram polling. API сохраняет события в локальную outbox SQLite и отправляет их Monitor API пакетами с повтором после отказа.
 
 Например:
 

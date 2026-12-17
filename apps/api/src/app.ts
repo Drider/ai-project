@@ -11,6 +11,7 @@ import { createAskRoutes } from './routes/ask.ts'
 import { createStorageRoutes } from './routes/storage.ts'
 import type { Store } from './store.ts'
 import { createAssistantRoutes, type AssistantRouteDeps } from './routes/assistant.ts'
+import { renderMetrics } from './telemetry/metrics.ts'
 
 export interface AppDeps {
   store: Store
@@ -44,6 +45,7 @@ export function createApp(deps: AppDeps) {
     .route('/', createAssistantRoutes(deps.assistant))
 
   return new Hono()
+    .get('/metrics', (c) => c.text(renderMetrics(), 200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' }))
     .use('/api/*', cors({
       origin: deps.corsOrigins,
       allowHeaders: ['Authorization', 'Content-Type'],

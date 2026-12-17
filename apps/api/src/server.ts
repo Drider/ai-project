@@ -19,11 +19,23 @@ import { createInventoryService } from './inventory/service.ts'
 import { createRagIndexStore } from './rag/index-store.ts'
 import { createInventorySearch } from './rag/search.ts'
 import { createIndexer } from './rag/indexer.ts'
+import { createTelemetryOutbox } from './telemetry/outbox.ts'
+import { configureTelemetrySink } from './telemetry/metrics.ts'
 
 const env = readEnv()
 await mkdir(env.dataDir, { recursive: true })
 
 const db = openDatabase(join(env.dataDir, 'inventory.sqlite'))
+const telemetry = createTelemetryOutbox(join(env.dataDir, 'telemetry-outbox.sqlite'))
+configureTelemetrySink((event) => telemetry.enqueue(event as {eventId:string}))
+let flushing=false
+let flushBackoffMs=1000
+let nextFlushAt=0
+const telemetryTimer=setInterval(()=>{
+  if(flushing||Date.now()<nextFlushAt)return
+  flushing=true
+  void telemetry.flush().then(()=>{flushBackoffMs=1000;nextFlushAt=0}).catch(()=>{nextFlushAt=Date.now()+flushBackoffMs;flushBackoffMs=Math.min(60000,flushBackoffMs*2)}).finally(()=>{flushing=false})
+},1000)
 const photos = createPhotoStorage(join(env.dataDir, 'photos'))
 const index = createRagIndexStore(db)
 const queries = createInventoryQueries(db)
@@ -47,7 +59,7 @@ if (env.assistantEnabled && env.embeddingModel) {
   const search = createInventorySearch({ db, index, embeddings, queries })
   const actions = assistantDependencies.actions
   const tools = createToolRegistry({ queries, search, actions, repository })
-  const runner = createAssistantRunner({ repository, tools, model: createAssistantModel(models.assistant ?? models.text, INVENTORY_ASSISTANT_SYSTEM_PROMPT), clock: { now: () => new Date().toISOString(), monotonic: () => performance.now() } })
+  const runner = createAssistantRunner({ repository, tools, model: createAssistantModel(models.assistant ?? models.text, INVENTORY_ASSISTANT_SYSTEM_PROMPT), modelId: env.assistantModel, clock: { now: () => new Date().toISOString(), monotonic: () => performance.now() } })
   const indexer = createIndexer({ index, embeddings, clock: { now: () => new Date().toISOString() } })
   assistantWorker = createAssistantWorker({ repository, runner, indexer })
   assistantDependencies = { enabled: true, repository, actions }
@@ -76,6 +88,9 @@ function shutdown() {
   shutdownPromise = (async () => {
     const serverClosed = new Promise<void>((resolve) => server.close(() => resolve()))
     await assistantWorker?.stop()
+    clearInterval(telemetryTimer)
+    await telemetry.flush().catch(()=>0)
+    telemetry.close()
     await serverClosed
     db.close()
   })()

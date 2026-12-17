@@ -17,6 +17,8 @@ services:
       PORT: 3000
       CORS_ORIGINS: https://localhost
       PHOTO_STORAGE_WARNING_BYTES: ${PHOTO_STORAGE_WARNING_BYTES:-8589934592}
+      MONITORING_API_URL: http://observer:3100
+      MONITORING_API_TOKEN: ${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}
     volumes:
       - api-data:/data
     expose:
@@ -30,6 +32,102 @@ services:
       interval: 30s
       timeout: 5s
       start_period: 10s
+      retries: 3
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  prometheus:
+    image: prom/prometheus:v3.10.0
+    restart: always
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=1GB
+      - --web.enable-lifecycle
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    expose:
+      - "9090"
+    mem_limit: 512m
+    cpus: 0.50
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  grafana:
+    image: grafana/grafana:12.4.0
+    restart: always
+    environment:
+      GF_SERVER_ROOT_URL: https://${DOMAIN:?DOMAIN is required}/monitoring/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER is required}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_COOKIE_SECURE: "true"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    expose:
+      - "3000"
+    depends_on:
+      - prometheus
+    mem_limit: 512m
+    cpus: 0.50
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  node-exporter:
+    image: prom/node-exporter:v1.10.2
+    restart: always
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/lib/containers/.+)($|/)
+    volumes:
+      - /:/host:ro,rslave
+    expose:
+      - "9100"
+    mem_limit: 64m
+    cpus: 0.10
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  observer:
+    image: ${OBSERVER_IMAGE:?OBSERVER_IMAGE is required}
+    restart: always
+    environment:
+      MONITORING_API_TOKEN: ${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}
+      MONITORING_PORT: 3100
+      MONITORING_DB: /data/telemetry.sqlite
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_OWNER_ID: ${TELEGRAM_OWNER_ID:-0}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-0}
+      LLM_BASE_URL: ${LLM_BASE_URL}
+      LLM_API_KEY: ${LLM_API_KEY}
+      LLM_TEXT_MODEL: ${LLM_TEXT_MODEL}
+      LLM_ASSISTANT_MODEL: ${LLM_ASSISTANT_MODEL:-${LLM_TEXT_MODEL}}
+      OBSERVER_MODEL: ${OBSERVER_MODEL:-${LLM_ASSISTANT_MODEL:-${LLM_TEXT_MODEL}}}
+      SERVICE_HEALTH_URL: http://api:3000/api/health
+    volumes:
+      - monitoring-data:/data
+    expose:
+      - "3100"
+    mem_limit: 256m
+    cpus: 0.25
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3100/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
       retries: 3
     logging:
       options:
@@ -57,3 +155,6 @@ services:
 volumes:
   api-data:
   caddy-data:
+  prometheus-data:
+  grafana-data:
+  monitoring-data:

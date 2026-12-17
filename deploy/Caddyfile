@@ -5,6 +5,10 @@
 		reverse_proxy api:3000
 	}
 
+	handle /monitoring/* {
+		reverse_proxy grafana:3000
+	}
+
 	handle {
 		root * /srv
 		try_files {path} /200.html

@@ -116,6 +116,10 @@ fi
 mv "$source_next" "$app_dir/source"
 
 install -o deploy -g deploy -m 0644 "$staging_dir/compose.yml" "$app_dir/compose.yml"
+install -d -o deploy -g deploy -m 0755 "$app_dir/monitoring"
+cp -R "$staging_dir/source/deploy/monitoring/." "$app_dir/monitoring/"
+chown -R deploy:deploy "$app_dir/monitoring"
+chmod -R a+rX "$app_dir/monitoring"
 install -o deploy -g deploy -m 0644 "$staging_dir/compose.build.yml" "$app_dir/compose.build.yml"
 install -o deploy -g deploy -m 0600 "$staging_dir/.env" "$app_dir/.env"
 

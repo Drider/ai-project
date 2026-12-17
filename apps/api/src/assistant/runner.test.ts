@@ -6,6 +6,7 @@ import { createActionService } from './actions.ts'
 import { createToolRegistry } from './tools.ts'
 import { createAssistantRunner } from './runner.ts'
 import { createAssistantFixture } from '../testing/assistant-fixtures.ts'
+import { configureTelemetrySink } from '../telemetry/metrics.ts'
 
 const emptySearch: SearchResult = { hits: [], coverage: 'full', warnings: [], truncated: false }
 const clock = { now: () => new Date().toISOString(), monotonic: () => performance.now() }
@@ -101,16 +102,43 @@ describe('assistant runner', () => {
     fixture.close()
   })
 
-  it('rejects invented citations', async () => {
+  it('replaces an unverified answer with a safe unsupported response', async () => {
     const fixture = createAssistantFixture()
     const turn = enqueue(fixture, 'Сколько вещей?')
     const { tools } = registry(fixture)
     const badCitation: AssistantReply = { kind: 'answer', text: 'Одна вещь.', sources: [{ toolCallId: 'not-called', entity: 'item', entityId: 1, placeId: 1, match: 'direct' }] }
     const model = scriptedModel([{ calls: [], reply: badCitation }])
     await createAssistantRunner({ repository: fixture.repository, tools, model, clock }).run(turn.id, new AbortController().signal)
-    expect(fixture.repository.getTurn(turn.id)?.status).toBe('failed')
-    expect(events(fixture, turn.conversationId).some((part) => part.type === 'assistant_reply')).toBe(false)
+    expect(fixture.repository.getTurn(turn.id)?.status).toBe('completed')
+    expect(events(fixture, turn.conversationId)).toContainEqual(expect.objectContaining({
+      type: 'assistant_reply',
+      reply: expect.objectContaining({ kind: 'unsupported', sources: [], text: expect.stringContaining('ответить не могу') }),
+    }))
     fixture.close()
+  })
+
+  it('answers what the assistant can do without relying on the model', async () => {
+    const fixture = createAssistantFixture()
+    const turn = enqueue(fixture, 'Что ты умеешь?')
+    const { tools } = registry(fixture)
+    const telemetry: Array<Record<string, unknown>> = []
+    configureTelemetrySink((event) => telemetry.push(event))
+    try {
+      const next = vi.fn(async () => ({ calls: [], reply: 'Я умею искать вещи.' }))
+      const model: AssistantModel = { next }
+      await createAssistantRunner({ repository: fixture.repository, tools, model, modelId: 'test-assistant', clock }).run(turn.id, new AbortController().signal)
+
+      expect(next).not.toHaveBeenCalled()
+      expect(fixture.repository.getTurn(turn.id)?.status).toBe('completed')
+      expect(events(fixture, turn.conversationId)).toContainEqual(expect.objectContaining({
+        type: 'assistant_reply',
+        reply: expect.objectContaining({ kind: 'answer', sources: [], text: expect.stringContaining('подтверждения') }),
+      }))
+      expect(telemetry).toEqual([])
+    } finally {
+      configureTelemetrySink(undefined)
+      fixture.close()
+    }
   })
 
   it('accepts a plain text final answer after a successful tool call and attaches only server evidence', async () => {
@@ -144,6 +172,34 @@ describe('assistant runner', () => {
     const reply = events(fixture, turn.conversationId).find((part) => part.type === 'assistant_reply')
     expect(fixture.repository.getTurn(turn.id)?.status).toBe('completed')
     expect(reply).toMatchObject({ type: 'assistant_reply', reply: { text: 'Нашёл шестерню.', sources: [{ toolCallId: 'search-1', entity: 'item', entityId: item!.id, placeId: place.id }] } })
+    fixture.close()
+  })
+
+  it('does not publish an inventory fact when no tool was called', async () => {
+    const fixture = createAssistantFixture()
+    const turn = enqueue(fixture, 'Сколько у меня велосипедов?')
+    const { tools } = registry(fixture)
+    const model = scriptedModel([{ calls: [], reply: { kind: 'answer', text: 'У вас два велосипеда.', sources: [] } }])
+    await createAssistantRunner({ repository: fixture.repository, tools, model, clock }).run(turn.id, new AbortController().signal)
+    expect(fixture.repository.getTurn(turn.id)?.status).toBe('completed')
+    expect(events(fixture, turn.conversationId)).toContainEqual(expect.objectContaining({
+      type: 'assistant_reply',
+      reply: expect.objectContaining({ kind: 'unsupported', sources: [], text: expect.stringContaining('ответить не могу') }),
+    }))
+    fixture.close()
+  })
+
+  it('preserves a clarification without sources when the request lacks required information', async () => {
+    const fixture = createAssistantFixture()
+    const turn = enqueue(fixture, 'Перенеси отвёртку')
+    const { tools } = registry(fixture)
+    const model = scriptedModel([{ calls: [], reply: { kind: 'clarification', text: 'В какую коробку перенести отвёртку?', sources: [] } }])
+    await createAssistantRunner({ repository: fixture.repository, tools, model, clock }).run(turn.id, new AbortController().signal)
+    expect(fixture.repository.getTurn(turn.id)?.status).toBe('completed')
+    expect(events(fixture, turn.conversationId)).toContainEqual(expect.objectContaining({
+      type: 'assistant_reply',
+      reply: { kind: 'clarification', text: 'В какую коробку перенести отвёртку?', sources: [] },
+    }))
     fixture.close()
   })
 

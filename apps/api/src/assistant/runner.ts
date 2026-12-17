@@ -3,10 +3,13 @@ import type { AssistantModel, ModelExchange, ModelStep } from '../llm/assistant-
 import type { AssistantRepository } from './repository.ts'
 import { buildModelContext } from './context.ts'
 import type { ToolContext, ToolRegistry } from './tools.ts'
+import { recordAssistantFailure, recordToolMetrics, withTelemetryTrace } from '../telemetry/metrics.ts'
 
 const MAX_TOOL_CALLS = 8
 const TURN_BUDGET_MS = 120_000
 const HISTORY_TURNS = 12
+const CAPABILITY_ANSWER = 'Я помощник инвентаря. Могу искать вещи и места хранения, показывать их сведения и считать записи по заданным условиям. Также могу подготовить создание или изменение вещи и места хранения: данные изменятся только после вашего подтверждения. Удаление выполняется в обычном интерфейсе. Спросите, например: «Найди шуруповёрт», «Сколько вещей в гараже?» или «Перенеси фонарь в коробку у двери».'
+const UNSUPPORTED_ANSWER = 'Я помощник инвентаря и могу отвечать только на вопросы о вещах и местах хранения в приложении. На этот вопрос я ответить не могу. Задайте вопрос о поиске, просмотре, подсчёте или изменении записей инвентаря.'
 
 export interface RunnerClock { now(): string; monotonic(): number }
 export interface AssistantRunner { run(turnId: string, signal: AbortSignal): Promise<void> }
@@ -25,27 +28,45 @@ function failureOutcome(code: string): ToolOutcome {
   return { status: 'error', error: { code, message: 'Вызов инструмента не выполнен.', retryable: false } }
 }
 
-function parseReply(value: unknown, evidence: Map<string, SourceRef[]>): AssistantReply | null {
+type ReplyParseResult = { reply: AssistantReply; failure?: never } | { reply: null; failure: string }
+
+function isCapabilityQuestion(text: string): boolean {
+  const normalized = text.trim().toLocaleLowerCase('ru-RU').replace(/[?!.,;:]+$/gu, '').replace(/\s+/gu, ' ')
+  return /^(?:а\s+)?(?:что\s+(?:(?:ты|вы)\s+)?(?:умеешь|умеет|умеете|можешь|может|можете)(?:\s+делать)?|что\s+умеет\s+(?:этот\s+)?помощник|какие\s+(?:у\s+тебя\s+)?(?:возможности|функции)|чем\s+(?:ты|вы)\s+можешь\s+помочь|как\s+(?:ты|вы)\s+можешь\s+помочь)$/iu.test(normalized)
+}
+
+function unsupportedReply(): AssistantReply {
+  return { kind: 'unsupported', text: UNSUPPORTED_ANSWER, sources: [] }
+}
+
+function parseReply(value: unknown, evidence: Map<string, SourceRef[]>, hadSuccessfulTool: boolean): ReplyParseResult {
   let candidate = value
   if (typeof candidate === 'string') {
     const text = candidate.trim().replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '')
     try { candidate = JSON.parse(text) as unknown }
     catch {
-      if (!text || text.length > 4000 || evidence.size === 0) return null
-      return { kind: text.endsWith('?') || text.endsWith('？') ? 'clarification' : 'answer', text, sources: trustedSources(evidence) }
+      if (!text) return { reply: null, failure: 'empty_reply' }
+      if (text.length > 4000) return { reply: null, failure: 'reply_too_long' }
+      if (evidence.size === 0) return { reply: unsupportedReply() }
+      return { reply: { kind: text.endsWith('?') || text.endsWith('？') ? 'clarification' : 'answer', text, sources: trustedSources(evidence) } }
     }
   }
   const parsed = assistantReply.safeParse(candidate)
-  if (parsed.success && citationsValid(parsed.data, evidence)) return parsed.data
+  if (!parsed.success && candidate && typeof candidate === 'object' && (candidate as Record<string, unknown>).kind === 'unsupported') return { reply: unsupportedReply() }
+  if (parsed.success && parsed.data.kind === 'unsupported') return { reply: unsupportedReply() }
+  if (parsed.success && parsed.data.kind === 'answer' && evidence.size === 0 && !hadSuccessfulTool) return { reply: unsupportedReply() }
+  if (parsed.success && citationsValid(parsed.data, evidence)) return { reply: parsed.data }
 
-  if (!candidate || typeof candidate !== 'object' || evidence.size === 0) return null
+  if (!candidate || typeof candidate !== 'object') return { reply: null, failure: 'invalid_reply_shape' }
   const raw = candidate as Record<string, unknown>
-  if (typeof raw.text !== 'string' || !raw.text.trim() || raw.text.length > 4000) return null
-  return {
+  if (typeof raw.text !== 'string' || !raw.text.trim()) return { reply: null, failure: 'missing_reply_text' }
+  if (raw.text.length > 4000) return { reply: null, failure: 'reply_too_long' }
+  if (evidence.size === 0) return { reply: null, failure: parsed.success ? 'invalid_citations' : 'reply_schema_without_evidence' }
+  return { reply: {
     kind: raw.kind === 'clarification' ? 'clarification' : 'answer',
     text: raw.text.trim(),
     sources: trustedSources(evidence),
-  }
+  } }
 }
 
 function trustedSources(evidence: Map<string, SourceRef[]>): SourceRef[] {
@@ -100,9 +121,10 @@ export function createAssistantRunner(options: {
   repository: AssistantRepository
   tools: ToolRegistry
   model: AssistantModel
+  modelId?: string
   clock: RunnerClock
 }): AssistantRunner {
-  const { repository, tools, model, clock } = options
+  const { repository, tools, model, modelId = 'unknown', clock } = options
 
   return {
     async run(turnId, signal) {
@@ -110,43 +132,53 @@ export function createAssistantRunner(options: {
       if (!initial || initial.status !== 'running') return
       const conversationId = initial.conversationId
       const started = clock.monotonic()
+      const startedAt = clock.now()
       let totalCalls = 0
       let hadToolError = false
-      let history: ModelExchange[] = buildModelContext(repository.getContext(conversationId, turnId, HISTORY_TURNS))
+      let hadSuccessfulTool = false
+      const context = repository.getContext(conversationId, turnId, HISTORY_TURNS)
+      let history: ModelExchange[] = buildModelContext(context)
       const evidence = new Map<string, SourceRef[]>()
-      const fail = (code: string) => {
+      const fail = (code: string, phase: Parameters<typeof recordAssistantFailure>[0]['phase'] = 'runner', diagnosticCode?: string) => {
         const notice = safeNotice(code)
         repository.appendEvents(turnId, [{ type: 'notice', ...notice }])
         repository.finishTurn(turnId, 'failed', { code: notice.code })
+        recordAssistantFailure({ model: modelId, traceId: turnId, startedAt, durationMs: clock.monotonic() - started, phase, errorCode: code, ...(diagnosticCode ? { diagnosticCode } : {}) })
       }
 
       try {
+        if (isCapabilityQuestion(context.currentUserText)) {
+          repository.appendEvents(turnId, [{ type: 'assistant_reply', reply: { kind: 'answer', text: CAPABILITY_ANSWER, sources: [] } }])
+          repository.finishTurn(turnId, 'completed')
+          return
+        }
         while (true) {
           const remaining = TURN_BUDGET_MS - (clock.monotonic() - started)
-          if (remaining <= 0) { fail('turn_timeout'); return }
-          if (signal.aborted) { fail('assistant_failed'); return }
+          if (remaining <= 0) { fail('turn_timeout', 'turn_budget'); return }
+          if (signal.aborted) { fail('assistant_failed', 'runner', 'aborted'); return }
           const request = budgetSignal(signal, remaining)
           let step: ModelStep
           let modelTimer: ReturnType<typeof setTimeout> | undefined
           try {
             const deadline = new Promise<never>((_resolve, reject) => { modelTimer = setTimeout(() => reject(new Error('turn_timeout')), remaining) })
-            step = await Promise.race([model.next(history, tools.definitions(), request.signal), deadline])
+            step = await Promise.race([withTelemetryTrace(turnId, () => model.next(history, tools.definitions(), request.signal)), deadline])
           } catch {
-            if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout'); return }
-            throw new Error('model_failed')
+            if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout', 'turn_budget'); return }
+            fail('assistant_failed', 'model_call', 'provider_error')
+            return
           } finally {
             if (modelTimer !== undefined) clearTimeout(modelTimer)
             request.dispose()
           }
 
-          if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout'); return }
+          if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout', 'turn_budget'); return }
 
-          if (!Array.isArray(step.calls)) { fail('invalid_reply'); return }
+          if (!Array.isArray(step.calls)) { fail('invalid_reply', 'model_response', 'calls_not_array'); return }
           if (step.calls.length === 0) {
-            if (hadToolError) { fail('tool_error'); return }
-            const parsed = parseReply(step.reply, evidence)
-            if (!parsed) { fail('invalid_reply'); return }
-            repository.appendEvents(turnId, [{ type: 'assistant_reply', reply: parsed }])
+            if (hadToolError) { fail('tool_error', 'tool_execution'); return }
+            const parsed = parseReply(step.reply, evidence, hadSuccessfulTool)
+            if (!parsed.reply) { fail('invalid_reply', 'reply_validation', parsed.failure); return }
+            repository.appendEvents(turnId, [{ type: 'assistant_reply', reply: parsed.reply }])
             repository.finishTurn(turnId, 'completed')
             return
           }
@@ -154,7 +186,8 @@ export function createAssistantRunner(options: {
           const normalized: Array<{ id: string; name: ToolName; input: unknown }> = []
           for (const call of step.calls) {
             const parsedName = toolName.safeParse(call.name)
-            if (!parsedName.success || typeof call.id !== 'string' || call.id.length === 0) { fail('invalid_reply'); return }
+            if (!parsedName.success) { fail('invalid_reply', 'tool_call_validation', 'unknown_tool'); return }
+            if (typeof call.id !== 'string' || call.id.length === 0) { fail('invalid_reply', 'tool_call_validation', 'missing_tool_call_id'); return }
             normalized.push({ id: call.id, name: parsedName.data, input: call.input })
           }
           repository.appendEvents(turnId, normalized.map((call) => ({ type: 'tool_call', toolCallId: call.id, name: call.name, input: call.input })))
@@ -167,26 +200,38 @@ export function createAssistantRunner(options: {
           for (let index = 0; index < normalized.length; index++) {
             const call = normalized[index]!
             if (pendingAction) {
-              resultEntries.push({ id: call.id, name: call.name, output: failureOutcome('call_skipped') })
+              const output = failureOutcome('call_skipped')
+              recordToolMetrics(call.name, 'skipped', 0, turnId, 'call_skipped', call.input, output)
+              resultEntries.push({ id: call.id, name: call.name, output })
               continue
             }
             if (index >= batchAllowed || clock.monotonic() - started >= TURN_BUDGET_MS || signal.aborted) {
-              resultEntries.push({ id: call.id, name: call.name, output: failureOutcome('call_skipped') })
+              const output = failureOutcome('call_skipped')
+              recordToolMetrics(call.name, 'skipped', 0, turnId, 'call_skipped', call.input, output)
+              resultEntries.push({ id: call.id, name: call.name, output })
               continue
             }
             const remainingForTool = Math.max(1, TURN_BUDGET_MS - (clock.monotonic() - started))
             const bounded = budgetSignal(signal, remainingForTool)
             const ctx: ToolContext = { conversationId, turnId, toolCallId: call.id, signal: bounded.signal }
+            const toolStarted = clock.monotonic()
             let outcome: ToolOutcome
             let toolTimer: ReturnType<typeof setTimeout> | undefined
             try {
               const deadline = new Promise<never>((_resolve, reject) => { toolTimer = setTimeout(() => reject(new Error('turn_timeout')), remainingForTool) })
-              outcome = await Promise.race([tools.execute(call.name, call.input, ctx), deadline])
+              outcome = await Promise.race([withTelemetryTrace(turnId, () => tools.execute(call.name, call.input, ctx)), deadline])
             }
             catch { outcome = failureOutcome('tool_failed') }
-            finally { if (toolTimer !== undefined) clearTimeout(toolTimer); bounded.dispose() }
+            finally {
+              if (toolTimer !== undefined) clearTimeout(toolTimer)
+              bounded.dispose()
+              recordToolMetrics(call.name, outcome!.status, Math.max(0, (clock.monotonic() - toolStarted) / 1000), turnId, outcome!.status === 'error' ? outcome!.error.code : undefined, call.input, outcome!)
+            }
             resultEntries.push({ id: call.id, name: call.name, output: outcome })
-            if (outcome.status === 'ok') evidence.set(call.id, refsFromOutcome(call.id, outcome))
+            if (outcome.status === 'ok') {
+              hadSuccessfulTool = true
+              evidence.set(call.id, refsFromOutcome(call.id, outcome))
+            }
             if (outcome.status === 'error') hadToolError = true
             if (outcome.status === 'pending_confirmation') pendingAction = true
           }
@@ -195,12 +240,12 @@ export function createAssistantRunner(options: {
           history = [...history, { role: 'calls', calls: normalized }, { role: 'results', results: resultEntries }]
 
           if (pendingAction) return
-          if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout'); return }
-          if (totalCalls >= MAX_TOOL_CALLS) { fail('turn_limit'); return }
+          if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout', 'turn_budget'); return }
+          if (totalCalls >= MAX_TOOL_CALLS) { fail('turn_limit', 'turn_budget'); return }
         }
       } catch {
         const current = repository.getTurn(turnId)
-        if (current?.status === 'running') fail(signal.aborted ? 'assistant_failed' : 'assistant_failed')
+        if (current?.status === 'running') fail('assistant_failed', 'runner', signal.aborted ? 'aborted' : 'unexpected_error')
       }
     },
   }

@@ -14,13 +14,28 @@ set -euo pipefail
 : "${LLM_VISION_MODEL:?LLM_VISION_MODEL is required}"
 : "${LLM_TEXT_MODEL:?LLM_TEXT_MODEL is required}"
 : "${APP_ACCESS_TOKEN:?APP_ACCESS_TOKEN is required}"
+: "${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}"
+: "${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}"
+GRAFANA_ADMIN_USER="${GRAFANA_ADMIN_USER:-admin}"
+if (( ${#GRAFANA_ADMIN_PASSWORD} < 24 )); then
+  printf 'GRAFANA_ADMIN_PASSWORD must contain at least 24 characters.\n' >&2
+  exit 2
+fi
+if (( ${#MONITORING_API_TOKEN} < 32 )); then
+  printf 'MONITORING_API_TOKEN must contain at least 32 characters.\n' >&2
+  exit 2
+fi
 ASSISTANT_ENABLED="${ASSISTANT_ENABLED:-false}"
 LLM_ASSISTANT_MODEL="${LLM_ASSISTANT_MODEL:-$LLM_TEXT_MODEL}"
 LLM_EMBEDDING_MODEL="${LLM_EMBEDDING_MODEL:-}"
 LLM_EMBEDDING_BASE_URL="${LLM_EMBEDDING_BASE_URL:-$LLM_BASE_URL}"
 LLM_EMBEDDING_API_KEY="${LLM_EMBEDDING_API_KEY:-$LLM_API_KEY}"
 PHOTO_STORAGE_WARNING_BYTES="${PHOTO_STORAGE_WARNING_BYTES:-8589934592}"
-export ASSISTANT_ENABLED LLM_ASSISTANT_MODEL LLM_EMBEDDING_MODEL LLM_EMBEDDING_BASE_URL LLM_EMBEDDING_API_KEY PHOTO_STORAGE_WARNING_BYTES
+TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
+TELEGRAM_OWNER_ID="${TELEGRAM_OWNER_ID:-159769594}"
+TELEGRAM_CHAT_ID="${TELEGRAM_CHAT_ID:-159769594}"
+OBSERVER_MODEL="${OBSERVER_MODEL:-$LLM_ASSISTANT_MODEL}"
+export ASSISTANT_ENABLED LLM_ASSISTANT_MODEL LLM_EMBEDDING_MODEL LLM_EMBEDDING_BASE_URL LLM_EMBEDDING_API_KEY PHOTO_STORAGE_WARNING_BYTES GRAFANA_ADMIN_USER GRAFANA_ADMIN_PASSWORD TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID TELEGRAM_CHAT_ID OBSERVER_MODEL
 
 if [[ "$ASSISTANT_ENABLED" != 'true' && "$ASSISTANT_ENABLED" != 'false' ]]; then
   printf 'ASSISTANT_ENABLED must be true or false.\n' >&2
@@ -47,7 +62,7 @@ if [[ ! "$PHOTO_STORAGE_WARNING_BYTES" =~ ^[1-9][0-9]*$ ]] \
   exit 2
 fi
 
-for value in "$LLM_BASE_URL" "$LLM_API_KEY" "$LLM_VISION_MODEL" "$LLM_TEXT_MODEL" "$APP_ACCESS_TOKEN" "$ASSISTANT_ENABLED" "$LLM_ASSISTANT_MODEL" "$LLM_EMBEDDING_MODEL" "$LLM_EMBEDDING_BASE_URL" "$LLM_EMBEDDING_API_KEY"; do
+for value in "$LLM_BASE_URL" "$LLM_API_KEY" "$LLM_VISION_MODEL" "$LLM_TEXT_MODEL" "$APP_ACCESS_TOKEN" "$ASSISTANT_ENABLED" "$LLM_ASSISTANT_MODEL" "$LLM_EMBEDDING_MODEL" "$LLM_EMBEDDING_BASE_URL" "$LLM_EMBEDDING_API_KEY" "$GRAFANA_ADMIN_USER" "$GRAFANA_ADMIN_PASSWORD" "$MONITORING_API_TOKEN" "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_OWNER_ID" "$TELEGRAM_CHAT_ID" "$OBSERVER_MODEL"; do
   if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
     printf 'Deployment environment values must not contain line breaks.\n' >&2
     exit 2
@@ -108,7 +123,8 @@ fi
 image_repository="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
 api_image="$image_repository-api:$GITHUB_SHA"
 web_image="$image_repository-web:$GITHUB_SHA"
-export API_IMAGE="$api_image" WEB_IMAGE="$web_image"
+observer_image="$image_repository-observer:$GITHUB_SHA"
+export API_IMAGE="$api_image" WEB_IMAGE="$web_image" OBSERVER_IMAGE="$observer_image"
 
 python3 - "$env_file" <<'PY'
 import os
@@ -122,6 +138,7 @@ def quote(value):
 values = {
     "API_IMAGE": os.environ["API_IMAGE"],
     "WEB_IMAGE": os.environ["WEB_IMAGE"],
+    "OBSERVER_IMAGE": os.environ["OBSERVER_IMAGE"],
     "DOMAIN": os.environ["DOMAIN"],
     "LLM_BASE_URL": os.environ["LLM_BASE_URL"],
     "LLM_API_KEY": os.environ["LLM_API_KEY"],
@@ -134,6 +151,13 @@ values = {
     "LLM_EMBEDDING_API_KEY": os.environ["LLM_EMBEDDING_API_KEY"],
     "APP_ACCESS_TOKEN": os.environ["APP_ACCESS_TOKEN"],
     "PHOTO_STORAGE_WARNING_BYTES": os.environ["PHOTO_STORAGE_WARNING_BYTES"],
+    "GRAFANA_ADMIN_USER": os.environ["GRAFANA_ADMIN_USER"],
+    "GRAFANA_ADMIN_PASSWORD": os.environ["GRAFANA_ADMIN_PASSWORD"],
+    "MONITORING_API_TOKEN": os.environ["MONITORING_API_TOKEN"],
+    "TELEGRAM_BOT_TOKEN": os.environ["TELEGRAM_BOT_TOKEN"],
+    "TELEGRAM_OWNER_ID": os.environ["TELEGRAM_OWNER_ID"],
+    "TELEGRAM_CHAT_ID": os.environ["TELEGRAM_CHAT_ID"],
+    "OBSERVER_MODEL": os.environ["OBSERVER_MODEL"],
 }
 
 with open(sys.argv[1], "w", encoding="utf-8") as env_file:
@@ -148,6 +172,8 @@ ssh -T "${ssh_options[@]}" "$SSH_HOST" \
 ssh -T "${ssh_options[@]}" "$SSH_HOST" \
   'mkdir -p /opt/gde && chmod 700 /opt/gde'
 scp "${ssh_options[@]}" deploy/compose.yml "$SSH_HOST:/opt/gde/compose.yml"
+scp -r "${ssh_options[@]}" deploy/monitoring "$SSH_HOST:/opt/gde/monitoring"
+ssh -T "${ssh_options[@]}" "$SSH_HOST" 'chmod -R a+rX /opt/gde/monitoring'
 ssh -T "${ssh_options[@]}" "$SSH_HOST" 'chmod 644 /opt/gde/compose.yml'
 ssh -T "${ssh_options[@]}" "$SSH_HOST" 'umask 077; cat > /opt/gde/.env' < "$env_file"
 

@@ -10,3 +10,8 @@ services:
     build:
       context: ./source
       dockerfile: apps/web/Dockerfile
+
+  observer:
+    build:
+      context: ./source
+      dockerfile: apps/observer/Dockerfile

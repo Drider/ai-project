@@ -25,6 +25,8 @@ LLM_API_KEY='test-key' \
 LLM_VISION_MODEL='test-vision' \
 LLM_TEXT_MODEL='test-text' \
 APP_ACCESS_TOKEN='test-app-access-token-at-least-32-chars' \
+GRAFANA_ADMIN_PASSWORD='test-grafana-admin-password-at-least-24-chars' \
+MONITORING_API_TOKEN='test-monitoring-api-token-at-least-32-chars' \
   "$repo_root/deploy/deploy.sh" >"$invalid_key_output" 2>&1 || invalid_key_status=$?
 
 if [[ "$invalid_key_status" != 2 ]] \
@@ -49,6 +51,8 @@ LLM_API_KEY='test-key' \
 LLM_VISION_MODEL='test-vision' \
 LLM_TEXT_MODEL='test-text' \
 APP_ACCESS_TOKEN='test-app-access-token-at-least-32-chars' \
+GRAFANA_ADMIN_PASSWORD='test-grafana-admin-password-at-least-24-chars' \
+MONITORING_API_TOKEN='test-monitoring-api-token-at-least-32-chars' \
 ASSISTANT_ENABLED='true' \
   "$repo_root/deploy/deploy.sh" >/dev/null 2>&1 || missing_embedding_status=$?
 if [[ "$missing_embedding_status" != 2 ]]; then
@@ -117,6 +121,8 @@ LLM_API_KEY='test-key' \
 LLM_VISION_MODEL='test-vision' \
 LLM_TEXT_MODEL='test-text' \
 APP_ACCESS_TOKEN='test-app-access-token-at-least-32-chars' \
+GRAFANA_ADMIN_PASSWORD='test-grafana-admin-password-at-least-24-chars' \
+MONITORING_API_TOKEN='test-monitoring-api-token-at-least-32-chars' \
 ASSISTANT_ENABLED='true' \
 LLM_ASSISTANT_MODEL='test-assistant' \
 LLM_EMBEDDING_MODEL='test-embedding' \
@@ -134,6 +140,10 @@ fi
 
 for expected in \
   "ASSISTANT_ENABLED='true'" \
+  "MONITORING_API_TOKEN='test-monitoring-api-token-at-least-32-chars'" \
+  "GRAFANA_ADMIN_PASSWORD='test-grafana-admin-password-at-least-24-chars'" \
+  "TELEGRAM_OWNER_ID='159769594'" \
+  "TELEGRAM_CHAT_ID='159769594'" \
   "LLM_ASSISTANT_MODEL='test-assistant'" \
   "LLM_EMBEDDING_MODEL='test-embedding'" \
   "LLM_EMBEDDING_BASE_URL='https://embed.example.invalid/v1'" \

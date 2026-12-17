@@ -132,6 +132,13 @@ if len(values["APP_ACCESS_TOKEN"]) < 32:
 warning_bytes = values.get("PHOTO_STORAGE_WARNING_BYTES", "8589934592")
 if not re.fullmatch(r"[1-9][0-9]*", warning_bytes) or int(warning_bytes) > 9007199254740991:
     raise SystemExit("PHOTO_STORAGE_WARNING_BYTES must be a positive safe integer.")
+grafana_password = values.get("GRAFANA_ADMIN_PASSWORD", "")
+if len(grafana_password) < 24:
+    raise SystemExit("GRAFANA_ADMIN_PASSWORD must contain at least 24 characters.")
+grafana_user = values.get("GRAFANA_ADMIN_USER", "admin")
+monitoring_token = values.get("MONITORING_API_TOKEN", "")
+if len(monitoring_token) < 32:
+    raise SystemExit("MONITORING_API_TOKEN must contain at least 32 characters.")
 for key in required:
     if "\n" in values[key] or "\r" in values[key]:
         raise SystemExit("Deployment environment values must not contain line breaks.")
@@ -157,6 +164,7 @@ for value in (assistant_enabled, assistant_model, embedding_model, embedding_bas
 deployment_values = {
     "API_IMAGE": f"gde-api:{git_sha}",
     "WEB_IMAGE": f"gde-web:{git_sha}",
+    "OBSERVER_IMAGE": f"gde-observer:{git_sha}",
     "DOMAIN": domain,
     "GIT_SHA": git_sha,
     **{key: values[key] for key in required},
@@ -166,6 +174,13 @@ deployment_values = {
     "LLM_EMBEDDING_BASE_URL": embedding_base_url,
     "LLM_EMBEDDING_API_KEY": embedding_api_key,
     "PHOTO_STORAGE_WARNING_BYTES": warning_bytes,
+    "GRAFANA_ADMIN_USER": grafana_user,
+    "GRAFANA_ADMIN_PASSWORD": grafana_password,
+    "MONITORING_API_TOKEN": monitoring_token,
+    "TELEGRAM_BOT_TOKEN": values.get("TELEGRAM_BOT_TOKEN", ""),
+    "TELEGRAM_OWNER_ID": values.get("TELEGRAM_OWNER_ID", "").strip() or "159769594",
+    "TELEGRAM_CHAT_ID": values.get("TELEGRAM_CHAT_ID", "").strip() or "159769594",
+    "OBSERVER_MODEL": values.get("OBSERVER_MODEL", assistant_model),
 }
 with open(output_path, "w", encoding="utf-8") as output:
     for key, value in deployment_values.items():
