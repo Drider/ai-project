@@ -128,8 +128,18 @@ export const apiError = z.object({
     'too_large',
     'llm_timeout',
     'llm_failed',
+    'assistant_disabled',
+    'conversation_busy',
+    'pending_confirmation',
+    'idempotency_conflict',
+    'action_conflict',
+    'action_expired',
+    'assistant_failed',
+    'turn_interrupted',
     'internal',
   ]),
   message: z.string(),
 })
 export type ApiError = z.infer<typeof apiError>
+
+export * from './assistant.ts'

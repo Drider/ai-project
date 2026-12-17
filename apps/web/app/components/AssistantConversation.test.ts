@@ -1,0 +1,41 @@
+import { randomUUID } from 'node:crypto'
+import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { describe, expect, it } from 'vitest'
+import type { AssistantSessionState } from '@gde/api-client'
+import type { AssistantEvent, ActionView } from '@gde/contracts'
+import AssistantConversation from './AssistantConversation.vue'
+
+const id = randomUUID()
+const action: ActionView = { id, conversationId: randomUUID(), type: 'create_place', status: 'pending', createdAt: '2026-01-01T00:00:00.000Z', expiresAt: '2026-01-01T00:30:00.000Z', preview: { operation: 'create_place', name: 'Стеллаж', location: 'гараж', hint: null } }
+function state(): AssistantSessionState {
+  const conversationId = randomUUID()
+  const events: AssistantEvent[] = [
+    { id: randomUUID(), sequence: 1, conversationId, createdAt: '2026-01-01T00:00:00.000Z', part: { type: 'assistant_reply', reply: { kind: 'answer', text: 'Возможно, шестерня лежит в мастерской.', sources: [{ toolCallId: 'search-1', entity: 'item', entityId: 7, placeId: 2, match: 'possible' }] } } },
+    { id: randomUUID(), sequence: 2, conversationId, turnId: randomUUID(), createdAt: '2026-01-01T00:00:00.000Z', part: { type: 'action', actionId: action.id, state: action } },
+  ]
+  return { conversation: { id: conversationId, title: 'Проверка', createdAt: '', updatedAt: '', activeTurnId: null, pendingActionId: action.id }, events, earlierCursor: null, activeTurn: null, pendingAction: action, loading: false, loadingEarlier: false, sending: false, decidingActionId: null, error: null, optimisticMessage: null }
+}
+
+describe('AssistantConversation', () => {
+  it('shows possible source links and locks sending while confirmation is pending', async () => {
+    const data = state()
+    data.events.push(
+      { id: randomUUID(), sequence: 3, conversationId: data.conversation!.id, turnId: randomUUID(), createdAt: '2026-01-01T00:00:00.000Z', part: { type: 'tool_result', toolCallId: 'search-1', outcome: { status: 'ok', data: { coverage: 'lexical_only', warnings: ['semantic_search_unavailable'] } } } },
+      { id: randomUUID(), sequence: 4, conversationId: data.conversation!.id, turnId: randomUUID(), createdAt: '2026-01-01T00:00:00.000Z', part: { type: 'tool_result', toolCallId: 'read-1', outcome: { status: 'error', error: { code: 'not_found', message: 'Запись не найдена.', retryable: false } } } },
+    )
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: data } })
+    expect(wrapper.text()).toContain('Возможное совпадение')
+    expect(wrapper.find('a[href="/places/2"]').exists()).toBe(true)
+    expect(wrapper.find('textarea').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('Данные изменятся только после подтверждения.')
+    expect(wrapper.text()).toContain('Результат основан на совпадении слов')
+    expect(wrapper.text()).toContain('Запись не найдена.')
+  })
+
+  it('emits decisions without changing the server-owned action state', async () => {
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: state() } })
+    await wrapper.get('.assistant-action--pending button.assistant-button--primary').trigger('click')
+    expect(wrapper.emitted('decide')).toEqual([[action.id, 'confirm']])
+    expect(wrapper.find('.assistant-action--pending').exists()).toBe(true)
+  })
+})

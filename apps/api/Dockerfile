@@ -31,6 +31,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 
 COPY --from=build --chown=node:node /out/ ./
+COPY --chown=node:node apps/api/scripts/backup-database.ts ./scripts/backup-database.ts
 RUN mkdir -p /data && chown node:node /data
 
 USER node

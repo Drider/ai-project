@@ -12,11 +12,20 @@ import type {
   PlacePatch,
   PlaceSummary,
   StorageStatus,
+  ConversationListPage,
+  ConversationPage,
+  ConversationSummary,
+  TurnView,
+  ActionView,
+  SendMessageInput,
 } from '@gde/contracts'
+import { actionView, conversationListPage, conversationPage, conversationSummary, turnView } from '@gde/contracts'
 import type { AppType } from '@gde/api/app'
 
 export { removeItemById, replaceItemById } from './item-state.ts'
 export { selectRecentPhotoIds } from './photo-selection.ts'
+export { createAssistantSession } from './assistant-session.ts'
+export type { AssistantSession, AssistantSessionOptions, AssistantSessionState, AssistantScheduler } from './assistant-session.ts'
 
 export interface ApiClientOptions {
   baseUrl: string
@@ -50,6 +59,13 @@ export interface ApiClient {
   updateItem(id: number, patch: ItemPatch): Promise<Item>
   deleteItem(id: number): Promise<void>
   ask(question: string): Promise<AskMatch[]>
+  createConversation(): Promise<ConversationSummary>
+  listConversations(page?: { cursor?: string; limit?: number }): Promise<ConversationListPage>
+  getConversation(id: string, page?: { cursor?: string; limit?: number; afterSequence?: number }): Promise<ConversationPage>
+  sendMessage(id: string, input: SendMessageInput): Promise<TurnView>
+  getTurn(conversationId: string, turnId: string): Promise<TurnView>
+  getAction(conversationId: string, actionId: string): Promise<ActionView>
+  decideAction(conversationId: string, actionId: string, decision: 'confirm' | 'reject'): Promise<ActionView>
 }
 
 export function createApiClient(options: ApiClientOptions): ApiClient {
@@ -97,6 +113,20 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     } catch (cause) {
       throw new ApiRequestError('internal', 'Не удалось обработать ответ сервера.', cause)
     }
+  }
+
+  async function validated<T>(run: () => Promise<Response>, schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }): Promise<T> {
+    const value = await json<unknown>(run)
+    const parsed = schema.safeParse(value)
+    if (!parsed.success) throw new ApiRequestError('internal', 'Не удалось обработать ответ сервера.')
+    return parsed.data
+  }
+
+  function queryString(values?: Record<string, string | number | undefined>): string {
+    const params = new URLSearchParams()
+    for (const [key, value] of Object.entries(values ?? {})) if (value !== undefined) params.set(key, String(value))
+    const query = params.toString()
+    return query ? `?${query}` : ''
   }
 
   async function empty(run: () => Promise<Response>): Promise<void> {
@@ -162,5 +192,23 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     deleteItem: (id) => empty(() => rpc.api.items[':id'].$delete({ param: { id: String(id) } })),
 
     ask: async (question) => (await json<{ matches: AskMatch[] }>(() => rpc.api.ask.$post({ json: { question } }))).matches,
+
+    createConversation: () => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations`, { method: 'POST' }), conversationSummary),
+
+    listConversations: (page) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations${queryString(page)}`), conversationListPage),
+
+    getConversation: (id, page) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(id)}${queryString(page)}`), conversationPage),
+
+    sendMessage: (id, input) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(id)}/messages`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    }), turnView),
+
+    getTurn: (conversationId, turnId) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}`), turnView),
+
+    getAction: (conversationId, actionId) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/actions/${encodeURIComponent(actionId)}`), actionView),
+
+    decideAction: (conversationId, actionId, decision) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/actions/${encodeURIComponent(actionId)}/decision`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision }),
+    }), actionView),
   }
 }

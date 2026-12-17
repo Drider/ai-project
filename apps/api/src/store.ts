@@ -8,6 +8,8 @@ import type {
   PlacePatch,
   PlaceSummary,
 } from '@gde/contracts'
+import { createInventoryService, type InventoryChange } from './inventory/service.ts'
+import { createRagIndexStore } from './rag/index-store.ts'
 
 export interface InventoryPlace {
   id: number
@@ -57,7 +59,10 @@ function toItem(row: ItemRow): Item {
   return { id: row.id, placeId: row.place_id, name: row.name, details: row.details }
 }
 
-export function createStore(db: Database.Database): Store {
+export function createStore(db: Database.Database, onChanged?: (changes: InventoryChange[]) => void): Store {
+  const defaultIndex = onChanged ? null : createRagIndexStore(db)
+  const inventoryService = createInventoryService(db, { onChanged: onChanged ?? defaultIndex!.syncChanges })
+  defaultIndex?.syncAll()
   const getPlaceRow = db.prepare('SELECT id, name, location, hint FROM places WHERE id = ?')
   const getItems = db.prepare('SELECT id, place_id, name, details FROM items WHERE place_id = ? ORDER BY id')
   const getPhotoIds = db.prepare('SELECT id FROM photos WHERE place_id = ? ORDER BY id')
@@ -96,36 +101,26 @@ export function createStore(db: Database.Database): Store {
     getPlace,
 
     createPlace(input) {
-      const result = db.prepare('INSERT INTO places (name, location, hint) VALUES (?, ?, ?)')
-        .run(input.name, input.location, input.hint)
-      return getPlace(Number(result.lastInsertRowid))!
+      return db.transaction(() => {
+        const result = inventoryService.apply({ type: 'create_place', input })
+        return getPlace(result.affectedEntities[0]!.id)!
+      })()
     },
 
     updatePlace(id, patch) {
       if (!getPlaceRow.get(id)) return null
-      const fields: Record<string, string> = { name: 'name', location: 'location', hint: 'hint' }
-      const entries = Object.entries(patch).filter(([key]) => fields[key])
-      if (entries.length === 0) return null
-      const assignments = entries.map(([key]) => `${fields[key]} = ?`)
-      const values = entries.map(([, value]) => value)
-      assignments.push("updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
-      db.prepare(`UPDATE places SET ${assignments.join(', ')} WHERE id = ?`).run(...values, id)
-      return getPlace(id)
+      return db.transaction(() => {
+        inventoryService.apply({ type: 'update_place', input: { placeId: id, patch } })
+        return getPlace(id)
+      })()
     },
 
     deletePlace(id) {
-      const row = getPlaceRow.get(id) as PlaceRow | undefined
-      if (!row) return null
-      const photos = db.prepare('SELECT id, file_name FROM photos WHERE place_id = ? ORDER BY id')
-        .all(id) as PhotoRow[]
-      db.prepare('DELETE FROM places WHERE id = ?').run(id)
-      return photos.map((photo) => photo.file_name)
+      return db.transaction(() => inventoryService.deletePlace(id))()
     },
 
     addPhoto(placeId, fileName) {
-      if (!getPlaceRow.get(placeId)) return null
-      const result = db.prepare('INSERT INTO photos (place_id, file_name) VALUES (?, ?)').run(placeId, fileName)
-      return Number(result.lastInsertRowid)
+      return db.transaction(() => inventoryService.addPhoto(placeId, fileName))()
     },
 
     getPhotoFile(id) {
@@ -145,37 +140,21 @@ export function createStore(db: Database.Database): Store {
     },
 
     deletePhoto(id) {
-      const row = db.prepare('SELECT file_name FROM photos WHERE id = ?').get(id) as { file_name: string } | undefined
-      if (!row) return null
-      db.prepare('DELETE FROM photos WHERE id = ?').run(id)
-      return row.file_name
+      return db.transaction(() => inventoryService.deletePhoto(id))()
     },
 
     addItems(placeId, items) {
       if (!getPlaceRow.get(placeId)) return null
-      const insert = db.prepare('INSERT INTO items (place_id, name, details) VALUES (?, ?, ?)')
-      const insertAll = db.transaction((values: ItemInput[]) => values.map((value) => {
-        const result = insert.run(placeId, value.name, value.details)
-        return Number(result.lastInsertRowid)
-      }))
-      return insertAll(items).map((id) => getItem(id)!).filter(Boolean)
+      const operation = db.transaction(() => inventoryService.apply({ type: 'add_items', input: { placeId, items } }))
+      return operation().affectedEntities.filter((entity) => entity.entity === 'item').map(({ id }) => getItem(id)!).filter(Boolean)
     },
 
     updateItem(id, patch) {
-      const existing = getItem(id)
-      if (!existing) return null
-      if (patch.placeId !== undefined && !getPlaceRow.get(patch.placeId)) return null
-      const fields: Record<string, string> = { name: 'name', details: 'details', placeId: 'place_id' }
-      const entries = Object.entries(patch).filter(([key]) => fields[key])
-      if (entries.length === 0) return null
-      const assignments = entries.map(([key]) => `${fields[key]} = ?`)
-      const values = entries.map(([key, value]) => key === 'placeId' ? value : value)
-      db.prepare(`UPDATE items SET ${assignments.join(', ')} WHERE id = ?`).run(...values, id)
-      return getItem(id)
+      return db.transaction(() => inventoryService.updateItem(id, patch))()
     },
 
     deleteItem(id) {
-      return db.prepare('DELETE FROM items WHERE id = ?').run(id).changes > 0
+      return db.transaction(() => inventoryService.deleteItem(id))()
     },
 
     inventory() {

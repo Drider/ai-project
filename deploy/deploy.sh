@@ -14,8 +14,22 @@ set -euo pipefail
 : "${LLM_VISION_MODEL:?LLM_VISION_MODEL is required}"
 : "${LLM_TEXT_MODEL:?LLM_TEXT_MODEL is required}"
 : "${APP_ACCESS_TOKEN:?APP_ACCESS_TOKEN is required}"
+ASSISTANT_ENABLED="${ASSISTANT_ENABLED:-false}"
+LLM_ASSISTANT_MODEL="${LLM_ASSISTANT_MODEL:-$LLM_TEXT_MODEL}"
+LLM_EMBEDDING_MODEL="${LLM_EMBEDDING_MODEL:-}"
+LLM_EMBEDDING_BASE_URL="${LLM_EMBEDDING_BASE_URL:-$LLM_BASE_URL}"
+LLM_EMBEDDING_API_KEY="${LLM_EMBEDDING_API_KEY:-$LLM_API_KEY}"
 PHOTO_STORAGE_WARNING_BYTES="${PHOTO_STORAGE_WARNING_BYTES:-8589934592}"
-export PHOTO_STORAGE_WARNING_BYTES
+export ASSISTANT_ENABLED LLM_ASSISTANT_MODEL LLM_EMBEDDING_MODEL LLM_EMBEDDING_BASE_URL LLM_EMBEDDING_API_KEY PHOTO_STORAGE_WARNING_BYTES
+
+if [[ "$ASSISTANT_ENABLED" != 'true' && "$ASSISTANT_ENABLED" != 'false' ]]; then
+  printf 'ASSISTANT_ENABLED must be true or false.\n' >&2
+  exit 2
+fi
+if [[ "$ASSISTANT_ENABLED" == 'true' && -z "$LLM_EMBEDDING_MODEL" ]]; then
+  printf 'LLM_EMBEDDING_MODEL is required when the assistant is enabled.\n' >&2
+  exit 2
+fi
 
 if [[ "$DOMAIN" == *://* || "$DOMAIN" == */* || "$DOMAIN" == *$'\n'* ]]; then
   printf 'DOMAIN must be a hostname without a scheme or path.\n' >&2
@@ -33,12 +47,25 @@ if [[ ! "$PHOTO_STORAGE_WARNING_BYTES" =~ ^[1-9][0-9]*$ ]] \
   exit 2
 fi
 
-for value in "$LLM_BASE_URL" "$LLM_API_KEY" "$LLM_VISION_MODEL" "$LLM_TEXT_MODEL" "$APP_ACCESS_TOKEN"; do
+for value in "$LLM_BASE_URL" "$LLM_API_KEY" "$LLM_VISION_MODEL" "$LLM_TEXT_MODEL" "$APP_ACCESS_TOKEN" "$ASSISTANT_ENABLED" "$LLM_ASSISTANT_MODEL" "$LLM_EMBEDDING_MODEL" "$LLM_EMBEDDING_BASE_URL" "$LLM_EMBEDDING_API_KEY"; do
   if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
     printf 'Deployment environment values must not contain line breaks.\n' >&2
     exit 2
   fi
 done
+
+if ! python3 - "$LLM_BASE_URL" "$LLM_EMBEDDING_BASE_URL" <<'PY'
+import sys
+from urllib.parse import urlparse
+for value in sys.argv[1:]:
+    parsed = urlparse(value)
+    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+        raise SystemExit(1)
+PY
+then
+  printf 'LLM and embedding base URLs must be valid HTTP(S) URLs.\n' >&2
+  exit 2
+fi
 
 temp_dir="$(mktemp -d)"
 key_file="$temp_dir/id_deploy"
@@ -100,6 +127,11 @@ values = {
     "LLM_API_KEY": os.environ["LLM_API_KEY"],
     "LLM_VISION_MODEL": os.environ["LLM_VISION_MODEL"],
     "LLM_TEXT_MODEL": os.environ["LLM_TEXT_MODEL"],
+    "ASSISTANT_ENABLED": os.environ["ASSISTANT_ENABLED"],
+    "LLM_ASSISTANT_MODEL": os.environ["LLM_ASSISTANT_MODEL"],
+    "LLM_EMBEDDING_MODEL": os.environ["LLM_EMBEDDING_MODEL"],
+    "LLM_EMBEDDING_BASE_URL": os.environ["LLM_EMBEDDING_BASE_URL"],
+    "LLM_EMBEDDING_API_KEY": os.environ["LLM_EMBEDDING_API_KEY"],
     "APP_ACCESS_TOKEN": os.environ["APP_ACCESS_TOKEN"],
     "PHOTO_STORAGE_WARNING_BYTES": os.environ["PHOTO_STORAGE_WARNING_BYTES"],
 }

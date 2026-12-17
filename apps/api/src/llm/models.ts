@@ -6,11 +6,13 @@ export interface LlmConfig {
   apiKey: string
   visionModel: string
   textModel: string
+  assistantModel?: string
 }
 
 export interface Models {
   vision: LanguageModel
   text: LanguageModel
+  assistant?: LanguageModel
 }
 
 export function createModels(config: LlmConfig): Models {
@@ -19,5 +21,6 @@ export function createModels(config: LlmConfig): Models {
   return {
     vision: provider.chat(config.visionModel),
     text: provider.chat(config.textModel),
+    ...(config.assistantModel ? { assistant: provider.chat(config.assistantModel) } : {}),
   }
 }

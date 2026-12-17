@@ -17,6 +17,8 @@ flowchart LR
 
 Репозиторий — pnpm-монорепа: `apps/api` — API и работа с данными, `apps/web` — веб-клиент, `apps/mobile` — Nuxt-клиент с Capacitor, `packages/contracts` и `packages/api-client` — общие схемы и типизированный API-клиент.
 
+Раздел «Помощник» доступен в вебе и Android и использует общие серверные диалоги. Он ищет по собственному инвентарю и предлагает изменения отдельной карточкой, которую нужно подтвердить; удаление остаётся в обычном интерфейсе. Быстрый поиск продолжает работать независимо от помощника. Для локального запуска помощник выключен по умолчанию; включите `ASSISTANT_ENABLED=true` и задайте `LLM_EMBEDDING_MODEL`.
+
 ## Локальный запуск
 
 Нужны Node.js 24.15 или новее и pnpm 12.29.0. Для API также задайте параметры LLM и токен доступа.
@@ -71,6 +73,12 @@ GitHub Actions запускается при push в `main`: проверяет 
 | `LLM_VISION_MODEL` | ID модели для распознавания изображений |
 | `LLM_TEXT_MODEL` | ID модели для текстового поиска |
 | `PHOTO_STORAGE_WARNING_BYTES` | Порог предупреждения в байтах; необязательная, по умолчанию `8589934592` |
+| `ASSISTANT_ENABLED` | Включить помощника; по умолчанию `false` |
+| `LLM_ASSISTANT_MODEL` | ID модели помощника; по умолчанию `LLM_TEXT_MODEL` |
+| `LLM_EMBEDDING_MODEL` | ID embedding-модели; обязателен, если помощник включён |
+| `LLM_EMBEDDING_BASE_URL` | URL embedding API; по умолчанию `LLM_BASE_URL` |
+
+Необязательный GitHub Secret `LLM_EMBEDDING_API_KEY` задаёт отдельный ключ embedding API; без него используется `LLM_API_KEY`.
 
 Например:
 
@@ -130,11 +138,19 @@ base64 -i gde-release.keystore | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BAS
 
 ## Резервные копии
 
-API использует постоянный Docker volume `api-data` для базы и фотографий; Caddy хранит сертификаты в `caddy-data`. Автоматическое резервное копирование и порядок восстановления пока не настроены: способ хранения копий и проверку восстановления нужно выбрать до размещения важных данных.
+API использует постоянный Docker volume `api-data` для базы и фотографий; Caddy хранит сертификаты в `caddy-data`. Подготовлены команда резервной копии SQLite с проверкой целостности и инструкции по восстановлению; снимок базы не включает фотографии, их нужно копировать отдельно. См. [операционный runbook](docs/assistant/runbook.md).
 
 ## Документы проекта
 
+- [AI-помощник: возможности, запуск, инструменты и работа RAG](docs/assistant/README.md)
+- [API и архитектура помощника](docs/assistant/api.md)
+- [Подготовка первого выпуска помощника на VPS](docs/assistant/release.md)
 - [Описание сервиса, процесса выпуска и статуса требований задания](docs/service-overview.md)
 - [Спецификация](docs/superpowers/specs/2026-12-15-gde-chto-lezhit-design.md)
 - [План реализации](docs/superpowers/plans/2026-12-15-gde-chto-lezhit.md)
+- [Спецификация AI-помощника с инструментами и RAG](docs/superpowers/specs/2026-12-16-inventory-assistant-design.md)
+- [План реализации AI-помощника](docs/superpowers/plans/2026-12-16-inventory-assistant.md)
+- [Сценарии приёмки помощника](docs/assistant/acceptance.md)
+- [Операционный runbook помощника и резервных копий](docs/assistant/runbook.md)
+- [Результаты оценки RAG](docs/assistant/rag-evaluation.md)
 - [Журнал проверок](.superpowers/sdd/2026-12-15-gde-chto-lezhit/progress.md)
