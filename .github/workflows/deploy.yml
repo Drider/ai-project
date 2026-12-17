@@ -50,6 +50,9 @@ jobs:
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker build --build-arg GIT_SHA="$GITHUB_SHA" -f apps/api/Dockerfile -t "$api_image" .
           docker build -f apps/web/Dockerfile -t "$web_image" .
+          docker run --rm \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/deploy/assistant-release-smoke.mjs,target=/tmp/assistant-release-smoke.mjs,readonly" \
+            "$api_image" node /tmp/assistant-release-smoke.mjs
           docker push "$api_image"
           docker push "$web_image"
 

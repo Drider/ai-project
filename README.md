@@ -144,6 +144,7 @@ API использует постоянный Docker volume `api-data` для б
 
 - [AI-помощник: возможности, запуск, инструменты и работа RAG](docs/assistant/README.md)
 - [API и архитектура помощника](docs/assistant/api.md)
+- [Подготовка первого выпуска помощника на VPS](docs/assistant/release.md)
 - [Описание сервиса, процесса выпуска и статуса требований задания](docs/service-overview.md)
 - [Спецификация](docs/superpowers/specs/2026-12-15-gde-chto-lezhit-design.md)
 - [План реализации](docs/superpowers/plans/2026-12-15-gde-chto-lezhit.md)

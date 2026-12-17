@@ -31,3 +31,5 @@ LLM_EMBEDDING_MODEL=<model-id> node --env-file=.env apps/api/scripts/probe-assis
 ```
 
 Повторите probe при смене assistant/embedding модели или endpoint. Отчёт не включает стоимость, поскольку её нельзя надёжно вывести из одного вызова и текущего ответа API.
+
+Повторная проверка 17 декабря 2026 года перед подготовкой выпуска прошла успешно с `google/gemini-3.1-flash-lite` и `text-embedding-3-small`: `sequentialTools`, `refusal` и `proposalOnly` — `passed`, размерность embeddings — 1536. Весь probe занял 11 391 мс. Это проверка синтетического протокола с локальным ключом провайдера; доступность тех же моделей по серверному ключу нужно подтвердить при активации функции.
