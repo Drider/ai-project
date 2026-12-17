@@ -1,0 +1,27 @@
+[Unit]
+Description=GDE confirmed monitoring change executor
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=deploy
+Group=docker
+WorkingDirectory=/opt/gde
+EnvironmentFile=/opt/gde/control-state/controller.env
+Environment=GDE_ROOT=/opt/gde
+Environment=OBSERVER_CONTROL_EXECUTOR_ID=gde-vps-control
+ExecStart=/usr/bin/python3 /opt/gde/control/controller.py
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ReadWritePaths=/opt/gde/monitoring-managed /opt/gde/control-state /opt/gde/monitoring-control.lock
+
+[Install]
+WantedBy=multi-user.target

@@ -55,4 +55,34 @@ describe('telemetry diagnostic events', () => {
       ])
     } finally { store.close() }
   })
+
+  it('counts every completed call in an error window independently of the recent list cap',()=>{
+    const store=openTelemetryStore(legacyDatabasePath())
+    const rows=Array.from({length:1105},(_,index)=>event(`call-${index}`,'assistant',index<5?'error':'success',{startedAt:new Date(Date.parse('2026-12-17T12:00:00.000Z')+index).toISOString()}))
+    try {
+      store.insert(rows)
+      expect(store.recent('2026-12-17T00:00:00.000Z')).toHaveLength(1000)
+      expect(store.recentStats('2026-12-17T00:00:00.000Z')).toEqual({calls:1105,errors:5})
+    } finally {store.close()}
+  })
+
+  it('aggregates tool names and errors without counting tools as model requests',()=>{
+    const store=openTelemetryStore(legacyDatabasePath())
+    try {
+      store.insert([
+        event('model','observer','success',{source:'observer',operation:'observer',traceId:'trace-tools',inputTokens:40,outputTokens:10,costRub:0.1,costQuality:'reported'}),
+        event('tool-1','tool','success',{source:'observer',operation:'tool',traceId:'trace-tools',model:'none',toolName:'get_errors'}),
+        event('tool-2','tool','error',{source:'observer',operation:'tool',traceId:'trace-tools',model:'none',toolName:'get_errors'}),
+        event('tool-3','tool','success',{source:'observer',operation:'tool',traceId:'trace-tools',model:'none',toolName:'get_trace'}),
+      ])
+      expect(store.summary('2026-12-17T00:00:00.000Z','2026-12-18T00:00:00.000Z')).toEqual([
+        expect.objectContaining({source:'observer',calls:1,errors:0,inputTokens:40,outputTokens:10}),
+      ])
+      expect(store.toolSummary('2026-12-17T00:00:00.000Z','2026-12-18T00:00:00.000Z')).toEqual([
+        expect.objectContaining({source:'observer',toolName:'get_errors',calls:2,errors:1}),
+        expect.objectContaining({source:'observer',toolName:'get_trace',calls:1,errors:0}),
+      ])
+      expect(store.trace('trace-tools')).toHaveLength(4)
+    } finally {store.close()}
+  })
 })

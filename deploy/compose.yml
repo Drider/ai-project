@@ -19,6 +19,8 @@ services:
       PHOTO_STORAGE_WARNING_BYTES: ${PHOTO_STORAGE_WARNING_BYTES:-8589934592}
       MONITORING_API_URL: http://observer:3100
       MONITORING_API_TOKEN: ${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}
+      MONITORING_READ_TOKEN: ${MONITORING_READ_TOKEN:-${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}}
+      MONITORING_INGEST_TOKEN: ${MONITORING_INGEST_TOKEN:-${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}}
     volumes:
       - api-data:/data
     expose:
@@ -48,10 +50,12 @@ services:
       - --storage.tsdb.retention.size=1GB
       - --web.enable-lifecycle
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring-managed:/etc/prometheus/managed:ro
       - prometheus-data:/prometheus
     expose:
       - "9090"
+    ports:
+      - "127.0.0.1:9090:9090"
     mem_limit: 512m
     cpus: 0.50
     logging:
@@ -74,8 +78,11 @@ services:
       - grafana-data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./monitoring-managed/grafana/dashboards:/var/lib/grafana/observer-managed:ro
     expose:
       - "3000"
+    ports:
+      - "127.0.0.1:3030:3000"
     depends_on:
       - prometheus
     mem_limit: 512m
@@ -107,6 +114,10 @@ services:
     restart: always
     environment:
       MONITORING_API_TOKEN: ${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}
+      MONITORING_READ_TOKEN: ${MONITORING_READ_TOKEN:-${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}}
+      MONITORING_INGEST_TOKEN: ${MONITORING_INGEST_TOKEN:-${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}}
+      MONITORING_SETTINGS_TOKEN: ${MONITORING_SETTINGS_TOKEN:-${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}}
+      OBSERVER_CONTROL_TOKEN: ${OBSERVER_CONTROL_TOKEN:?OBSERVER_CONTROL_TOKEN is required}
       MONITORING_PORT: 3100
       MONITORING_DB: /data/telemetry.sqlite
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
@@ -116,12 +127,22 @@ services:
       LLM_API_KEY: ${LLM_API_KEY}
       LLM_TEXT_MODEL: ${LLM_TEXT_MODEL}
       LLM_ASSISTANT_MODEL: ${LLM_ASSISTANT_MODEL:-${LLM_TEXT_MODEL}}
-      OBSERVER_MODEL: ${OBSERVER_MODEL:-${LLM_ASSISTANT_MODEL:-${LLM_TEXT_MODEL}}}
+      OBSERVER_MODEL: ${OBSERVER_MODEL:-deepseek/deepseek-v4.1-flash-1214}
+      OBSERVER_MEMORY_DB: /data/observer-memory.sqlite
+      OBSERVER_CONTROL_DB: /data/observer-control.sqlite
+      OBSERVER_CONTEXT_TOKENS: ${OBSERVER_CONTEXT_TOKENS:-65536}
+      OBSERVER_OUTPUT_TOKENS: ${OBSERVER_OUTPUT_TOKENS:-4096}
+      OBSERVER_RECENT_MESSAGES: ${OBSERVER_RECENT_MESSAGES:-12}
       SERVICE_HEALTH_URL: http://api:3000/api/health
+      PROMETHEUS_URL: http://prometheus:9090
+      OBSERVER_CONFIG_DIR: /etc/gde
     volumes:
       - monitoring-data:/data
+      - ./monitoring-managed:/etc/gde/monitoring-managed:ro
     expose:
       - "3100"
+    ports:
+      - "127.0.0.1:3100:3100"
     mem_limit: 256m
     cpus: 0.25
     healthcheck:

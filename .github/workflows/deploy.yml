@@ -28,6 +28,27 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: bash deploy/deploy.test.sh
+      - name: Test monitoring controller
+        run: PYTHONPYCACHEPREFIX=/tmp/gde-pycache python3 -m unittest discover -s deploy/monitoring/control -p 'test_*.py' -v
+      - name: Validate release Compose configuration
+        env:
+          API_IMAGE: example.invalid/gde-api:test
+          WEB_IMAGE: example.invalid/gde-web:test
+          OBSERVER_IMAGE: example.invalid/gde-observer:test
+          DOMAIN: example.test
+          LLM_BASE_URL: https://llm.example.invalid/v1
+          LLM_API_KEY: local-compose-validation-key
+          LLM_VISION_MODEL: validation-vision
+          LLM_TEXT_MODEL: validation-text
+          APP_ACCESS_TOKEN: local-compose-validation-app-token-at-least-32-chars
+          MONITORING_API_TOKEN: local-compose-validation-monitoring-token-at-least-32-chars
+          MONITORING_READ_TOKEN: local-compose-validation-read-token-at-least-32-chars
+          MONITORING_INGEST_TOKEN: local-compose-validation-ingest-token-at-least-32-chars
+          MONITORING_SETTINGS_TOKEN: local-compose-validation-settings-token-at-least-32-chars
+          OBSERVER_CONTROL_TOKEN: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          GRAFANA_ADMIN_USER: admin
+          GRAFANA_ADMIN_PASSWORD: local-compose-validation-grafana-password-at-least-24-chars
+        run: docker compose --project-directory deploy -f deploy/compose.yml -f deploy/monitoring-managed/compose.observer-managed.yml config --quiet
 
   images:
     if: github.ref == 'refs/heads/main'
@@ -90,10 +111,16 @@ jobs:
           GRAFANA_ADMIN_USER: ${{ vars.GRAFANA_ADMIN_USER }}
           GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
           MONITORING_API_TOKEN: ${{ secrets.MONITORING_API_TOKEN }}
+          MONITORING_READ_TOKEN: ${{ secrets.MONITORING_READ_TOKEN }}
+          MONITORING_INGEST_TOKEN: ${{ secrets.MONITORING_INGEST_TOKEN }}
+          MONITORING_SETTINGS_TOKEN: ${{ secrets.MONITORING_SETTINGS_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_OWNER_ID: ${{ vars.TELEGRAM_OWNER_ID }}
           TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID }}
           OBSERVER_MODEL: ${{ vars.OBSERVER_MODEL }}
+          OBSERVER_CONTEXT_TOKENS: ${{ vars.OBSERVER_CONTEXT_TOKENS }}
+          OBSERVER_OUTPUT_TOKENS: ${{ vars.OBSERVER_OUTPUT_TOKENS }}
+          OBSERVER_RECENT_MESSAGES: ${{ vars.OBSERVER_RECENT_MESSAGES }}
 
   apk:
     if: github.ref == 'refs/heads/main'

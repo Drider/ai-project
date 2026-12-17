@@ -120,16 +120,36 @@ install -d -o deploy -g deploy -m 0755 "$app_dir/monitoring"
 cp -R "$staging_dir/source/deploy/monitoring/." "$app_dir/monitoring/"
 chown -R deploy:deploy "$app_dir/monitoring"
 chmod -R a+rX "$app_dir/monitoring"
+install -d -o deploy -g deploy -m 0755 "$app_dir/monitoring-managed/grafana/dashboards"
+for relative_path in monitoring-managed/prometheus.yml monitoring-managed/grafana/dashboards/observer-managed.json monitoring-managed/compose.observer-managed.yml; do
+  if [[ ! -e "$app_dir/$relative_path" ]]; then
+    install -o deploy -g deploy -m 0644 "$staging_dir/source/deploy/$relative_path" "$app_dir/$relative_path"
+  fi
+done
+chown -R deploy:deploy "$app_dir/monitoring-managed"
+chmod -R a+rX "$app_dir/monitoring-managed"
+install -d -o deploy -g docker -m 0750 "$app_dir/control"
+install -o deploy -g docker -m 0644 "$staging_dir/source/deploy/monitoring/control/controller.py" "$app_dir/control/controller.py"
+install -d -o deploy -g deploy -m 0700 "$app_dir/control-state"
+install -o deploy -g deploy -m 0600 "$staging_dir/control.env" "$app_dir/control-state/controller.env"
+install -o root -g root -m 0644 "$staging_dir/source/deploy/monitoring/control/gde-monitoring-control.service" /etc/systemd/system/gde-monitoring-control.service
+systemctl daemon-reload
+systemctl enable gde-monitoring-control.service >/dev/null
+systemctl_bin="$(command -v systemctl)"
+printf 'deploy ALL=(root) NOPASSWD: %s restart gde-monitoring-control.service\n' "$systemctl_bin" > /etc/sudoers.d/gde-monitoring-control
+chmod 0440 /etc/sudoers.d/gde-monitoring-control
+visudo -cf /etc/sudoers.d/gde-monitoring-control >/dev/null
 install -o deploy -g deploy -m 0644 "$staging_dir/compose.build.yml" "$app_dir/compose.build.yml"
 install -o deploy -g deploy -m 0600 "$staging_dir/.env" "$app_dir/.env"
 
 cd "$app_dir"
-docker compose --parallel 1 -f compose.yml -f compose.build.yml build --pull
-docker compose -f compose.yml -f compose.build.yml up -d --remove-orphans --wait --wait-timeout 300
+docker compose --parallel 1 -f compose.yml -f monitoring-managed/compose.observer-managed.yml -f compose.build.yml build --pull
+docker compose -f compose.yml -f monitoring-managed/compose.observer-managed.yml -f compose.build.yml up -d --wait --wait-timeout 300
+systemctl restart gde-monitoring-control.service
 
 rm -rf "$staging_dir"
 printf 'Bootstrap deployment completed for %s at commit %s.\n' "$domain" "$git_sha"
-docker compose ps
+docker compose -f compose.yml -f monitoring-managed/compose.observer-managed.yml -f compose.build.yml ps
 systemctl is-enabled docker
 systemctl is-active docker
 ufw status

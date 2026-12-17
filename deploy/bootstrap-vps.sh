@@ -95,12 +95,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 - "$env_source" "$temp_dir/.env" "$domain" "$git_sha" <<'PY'
+python3 - "$env_source" "$temp_dir/.env" "$temp_dir/control.env" "$domain" "$git_sha" <<'PY'
 import pathlib
 import re
+import secrets
 import sys
 
-source_path, output_path, domain, git_sha = sys.argv[1:]
+source_path, output_path, control_env_path, domain, git_sha = sys.argv[1:]
 values = {}
 for raw_line in pathlib.Path(source_path).read_text(encoding="utf-8").splitlines():
     line = raw_line.strip()
@@ -139,6 +140,15 @@ grafana_user = values.get("GRAFANA_ADMIN_USER", "admin")
 monitoring_token = values.get("MONITORING_API_TOKEN", "")
 if len(monitoring_token) < 32:
     raise SystemExit("MONITORING_API_TOKEN must contain at least 32 characters.")
+monitoring_read_token = values.get("MONITORING_READ_TOKEN", "").strip() or monitoring_token
+monitoring_ingest_token = values.get("MONITORING_INGEST_TOKEN", "").strip() or monitoring_token
+monitoring_settings_token = values.get("MONITORING_SETTINGS_TOKEN", "").strip() or monitoring_token
+for key, value in (("MONITORING_READ_TOKEN", monitoring_read_token), ("MONITORING_INGEST_TOKEN", monitoring_ingest_token), ("MONITORING_SETTINGS_TOKEN", monitoring_settings_token)):
+    if len(value) < 32:
+        raise SystemExit(f"{key} must contain at least 32 characters.")
+observer_control_token = values.get("OBSERVER_CONTROL_TOKEN", "").strip() or secrets.token_hex(32)
+if not re.fullmatch(r"[A-Fa-f0-9]{64}", observer_control_token):
+    raise SystemExit("OBSERVER_CONTROL_TOKEN must be 64 hexadecimal characters.")
 for key in required:
     if "\n" in values[key] or "\r" in values[key]:
         raise SystemExit("Deployment environment values must not contain line breaks.")
@@ -150,6 +160,19 @@ embedding_model = values.get("LLM_EMBEDDING_MODEL", "").strip()
 if assistant_enabled == "true" and not embedding_model:
     raise SystemExit("LLM_EMBEDDING_MODEL is required when the assistant is enabled.")
 assistant_model = values.get("LLM_ASSISTANT_MODEL", "").strip() or values["LLM_TEXT_MODEL"]
+observer_model = values.get("OBSERVER_MODEL", "").strip() or "deepseek/deepseek-v4.1-flash-1214"
+if observer_model != "deepseek/deepseek-v4.1-flash-1214":
+    raise SystemExit("OBSERVER_MODEL must be deepseek/deepseek-v4.1-flash-1214.")
+observer_context_tokens = values.get("OBSERVER_CONTEXT_TOKENS", "").strip() or "65536"
+observer_output_tokens = values.get("OBSERVER_OUTPUT_TOKENS", "").strip() or "4096"
+observer_recent_messages = values.get("OBSERVER_RECENT_MESSAGES", "").strip() or "12"
+for key, value, minimum, maximum in (
+    ("OBSERVER_CONTEXT_TOKENS", observer_context_tokens, 8192, 1048576),
+    ("OBSERVER_OUTPUT_TOKENS", observer_output_tokens, 256, 32768),
+    ("OBSERVER_RECENT_MESSAGES", observer_recent_messages, 1, 50),
+):
+    if not value.isdigit() or not minimum <= int(value) <= maximum:
+        raise SystemExit(f"{key} is outside its allowed range.")
 embedding_base_url = values.get("LLM_EMBEDDING_BASE_URL", "").strip() or values["LLM_BASE_URL"]
 embedding_api_key = values.get("LLM_EMBEDDING_API_KEY", "").strip() or values["LLM_API_KEY"]
 from urllib.parse import urlparse
@@ -177,10 +200,17 @@ deployment_values = {
     "GRAFANA_ADMIN_USER": grafana_user,
     "GRAFANA_ADMIN_PASSWORD": grafana_password,
     "MONITORING_API_TOKEN": monitoring_token,
+    "MONITORING_READ_TOKEN": monitoring_read_token,
+    "MONITORING_INGEST_TOKEN": monitoring_ingest_token,
+    "MONITORING_SETTINGS_TOKEN": monitoring_settings_token,
+    "OBSERVER_CONTROL_TOKEN": observer_control_token,
     "TELEGRAM_BOT_TOKEN": values.get("TELEGRAM_BOT_TOKEN", ""),
     "TELEGRAM_OWNER_ID": values.get("TELEGRAM_OWNER_ID", "").strip() or "159769594",
     "TELEGRAM_CHAT_ID": values.get("TELEGRAM_CHAT_ID", "").strip() or "159769594",
-    "OBSERVER_MODEL": values.get("OBSERVER_MODEL", assistant_model),
+    "OBSERVER_MODEL": observer_model,
+    "OBSERVER_CONTEXT_TOKENS": observer_context_tokens,
+    "OBSERVER_OUTPUT_TOKENS": observer_output_tokens,
+    "OBSERVER_RECENT_MESSAGES": observer_recent_messages,
 }
 with open(output_path, "w", encoding="utf-8") as output:
     for key, value in deployment_values.items():
@@ -188,8 +218,11 @@ with open(output_path, "w", encoding="utf-8") as output:
             raise SystemExit("Deployment environment values must not contain line breaks.")
         escaped_value = value.replace("\\", "\\\\").replace("'", "\\'")
         output.write(f"{key}='{escaped_value}'\n")
+with open(control_env_path, "w", encoding="utf-8") as control_env:
+    control_env.write(f"OBSERVER_CONTROL_TOKEN={observer_control_token}\n")
 PY
 chmod 0600 "$temp_dir/.env"
+chmod 0600 "$temp_dir/control.env"
 
 git -C "$repo_root" ls-files -co --exclude-standard -z \
   | COPYFILE_DISABLE=1 tar --null -czf "$temp_dir/source.tar.gz" -T -
@@ -201,6 +234,7 @@ remote_created=1
 scp "${ssh_options[@]}" \
   "$temp_dir/source.tar.gz" \
   "$temp_dir/.env" \
+  "$temp_dir/control.env" \
   "$temp_dir/deploy-key.pub" \
   "$repo_root/deploy/bootstrap-vps-remote.sh" \
   "$repo_root/deploy/install-docker.sh" \
@@ -209,7 +243,7 @@ scp "${ssh_options[@]}" \
   "$ssh_host:$remote_dir/"
 
 ssh "${ssh_options[@]}" "$ssh_host" \
-  "chmod 0600 '$remote_dir/.env' '$remote_dir/deploy-key.pub' && bash '$remote_dir/bootstrap-vps-remote.sh' '$remote_dir' '$domain' '$git_sha'"
+  "chmod 0600 '$remote_dir/.env' '$remote_dir/control.env' '$remote_dir/deploy-key.pub' && bash '$remote_dir/bootstrap-vps-remote.sh' '$remote_dir' '$domain' '$git_sha'"
 remote_dir=
 remote_created=0
 

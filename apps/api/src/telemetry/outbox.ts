@@ -4,7 +4,7 @@ type Event = Record<string, unknown> & { eventId: string }
 
 export function createTelemetryOutbox(path: string, config: { endpoint?: string; token?: string; maxEvents?: number } = {}) {
   const endpoint = config.endpoint ?? process.env.MONITORING_API_URL
-  const token = config.token ?? process.env.MONITORING_API_TOKEN
+  const token = config.token ?? process.env.MONITORING_INGEST_TOKEN ?? process.env.MONITORING_API_TOKEN
   const maxEvents = config.maxEvents ?? 100_000
   const db = new Database(path)
   db.pragma('journal_mode = WAL')

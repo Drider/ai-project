@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gde.invalid/monitoring/release.schema.json",
+  "title": "Pinned monitoring release manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "images", "services", "targets", "datasourceUid"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prometheus", "grafana", "nodeExporter"],
+      "properties": {
+        "prometheus": { "const": "prom/prometheus:v3.10.0" },
+        "grafana": { "const": "grafana/grafana:12.4.0" },
+        "nodeExporter": { "const": "prom/node-exporter:v1.10.2" }
+      }
+    },
+    "services": { "const": ["prometheus", "grafana", "node-exporter", "observer"] },
+    "targets": { "const": ["prometheus:9090", "node-exporter:9100", "api:3000", "observer:3100"] },
+    "datasourceUid": { "const": "prometheus" }
+  }
+}

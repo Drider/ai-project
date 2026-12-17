@@ -1,0 +1,19 @@
+services:
+  prometheus:
+    command:
+      - --config.file=/etc/prometheus/managed/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=1GB
+      - --web.enable-lifecycle
+    mem_limit: 512m
+    cpus: 0.50
+  grafana:
+    mem_limit: 512m
+    cpus: 0.50
+  node-exporter:
+    mem_limit: 64m
+    cpus: 0.10
+  observer:
+    mem_limit: 256m
+    cpus: 0.25

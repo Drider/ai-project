@@ -65,13 +65,30 @@ export function openTelemetryStore(path: string) {
         AVG(CASE WHEN operation NOT IN ('tool','assistant_diagnostic') THEN duration_ms END) averageDurationMs
         FROM events WHERE started_at>=? AND started_at<? GROUP BY source`).all(from,to)
     },
+    toolSummary(from:string,to:string) {
+      return db.prepare(`SELECT source,tool_name toolName,COUNT(*) calls,SUM(status='error') errors,
+        AVG(duration_ms) averageDurationMs FROM events WHERE started_at>=? AND started_at<?
+        AND operation='tool' AND tool_name IS NOT NULL GROUP BY source,tool_name ORDER BY calls DESC,tool_name`).all(from,to)
+    },
     top(from: string, to: string, sort: 'cost'|'duration', limit: number) {
       const field = sort === 'cost' ? 'cost_rub' : 'duration_ms'
       return db.prepare(`SELECT event_id eventId,trace_id traceId,started_at startedAt,source,operation,model,status,duration_ms durationMs,input_tokens inputTokens,output_tokens outputTokens,cost_rub costRub,cost_quality costQuality,phase,error_code errorCode,diagnostic_code diagnosticCode FROM events WHERE started_at>=? AND started_at<? AND model!='none' AND operation!='assistant_diagnostic' AND ${field} IS NOT NULL ORDER BY ${field} DESC LIMIT ?`).all(from,to,limit)
     },
     trace(id: string) { return db.prepare(`SELECT event_id eventId,trace_id traceId,started_at startedAt,finished_at finishedAt,source,operation,model,status,duration_ms durationMs,input_tokens inputTokens,output_tokens outputTokens,cost_rub costRub,cost_quality costQuality,tool_name toolName,phase,error_code errorCode,diagnostic_code diagnosticCode,input_text inputText,output_text outputText,raw_request rawRequest,raw_response rawResponse,raw_error rawError FROM events WHERE trace_id=? ORDER BY started_at,event_id`).all(id) },
     errors(from: string, to: string, limit: number) { return db.prepare(`SELECT event_id eventId,trace_id traceId,started_at startedAt,source,operation,model,status,duration_ms durationMs,tool_name toolName,phase,error_code errorCode,diagnostic_code diagnosticCode FROM events WHERE started_at>=? AND started_at<? AND status='error' AND error_code IS NOT NULL ORDER BY started_at DESC,event_id DESC LIMIT ?`).all(from,to,limit) },
+    logs(filter: { from: string; to: string; limit: number; traceId?: string; errorCode?: string; operation?: string }) {
+      const clauses=['started_at>=?','started_at<?']
+      const values:unknown[]=[filter.from,filter.to]
+      if(filter.traceId){clauses.push('trace_id=?');values.push(filter.traceId)}
+      if(filter.errorCode){clauses.push('error_code=?');values.push(filter.errorCode)}
+      if(filter.operation){clauses.push('operation=?');values.push(filter.operation)}
+      values.push(filter.limit)
+      return db.prepare(`SELECT event_id eventId,trace_id traceId,started_at startedAt,source,operation,model,status,duration_ms durationMs,tool_name toolName,phase,error_code errorCode,diagnostic_code diagnosticCode FROM events WHERE ${clauses.join(' AND ')} ORDER BY started_at DESC,event_id DESC LIMIT ?`).all(...values)
+    },
     recent(from: string) { return db.prepare(`SELECT source,operation,status,cost_rub costRub,started_at startedAt FROM events WHERE started_at>=? AND operation NOT IN ('tool','assistant_diagnostic') ORDER BY started_at DESC LIMIT 1000`).all(from) },
+    recentStats(from: string) {
+      return db.prepare(`SELECT COUNT(*) calls,SUM(status='error') errors FROM events WHERE started_at>=? AND operation NOT IN ('tool','assistant_diagnostic') AND status IN ('success','error')`).get(from) as {calls:number;errors:number}
+    },
     getSetting(key: string) { return db.prepare('SELECT value FROM settings WHERE key=?').get(key) as { value: string } | undefined },
     setSetting(key: string, value: string) { db.prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,value) },
     wasDelivered(key: string) { return Boolean(db.prepare('SELECT 1 FROM deliveries WHERE delivery_key=?').get(key)) },

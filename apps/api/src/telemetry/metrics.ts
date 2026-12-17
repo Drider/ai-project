@@ -100,7 +100,7 @@ type EventDetails = {inputText?:string|null;outputText?:string|null;rawRequest?:
 async function sendEvent(event: Record<string, unknown>, content?:EventDetails) {
   if(eventSink) {
     const baseURL=process.env.MONITORING_API_URL
-    const token=process.env.MONITORING_API_TOKEN
+    const token=process.env.MONITORING_READ_TOKEN??process.env.MONITORING_API_TOKEN
     if(content&&baseURL&&token) {
       try {
         const response=await fetch(`${baseURL}/internal/settings/collection`,{headers:{authorization:`Bearer ${token}`},signal:AbortSignal.timeout(1000)})
@@ -115,7 +115,7 @@ async function sendEvent(event: Record<string, unknown>, content?:EventDetails) 
     return
   }
   const baseURL = process.env.MONITORING_API_URL
-  const token = process.env.MONITORING_API_TOKEN
+  const token = process.env.MONITORING_INGEST_TOKEN??process.env.MONITORING_API_TOKEN
   if (!baseURL || !token) return
   try {
     await fetch(`${baseURL}/internal/events`, {

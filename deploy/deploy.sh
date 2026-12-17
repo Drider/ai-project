@@ -16,6 +16,10 @@ set -euo pipefail
 : "${APP_ACCESS_TOKEN:?APP_ACCESS_TOKEN is required}"
 : "${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}"
 : "${MONITORING_API_TOKEN:?MONITORING_API_TOKEN is required}"
+if [[ ! "$GITHUB_SHA" =~ ^[A-Fa-f0-9]{7,64}$ ]]; then
+  printf 'GITHUB_SHA must be a hexadecimal release identifier.\n' >&2
+  exit 2
+fi
 GRAFANA_ADMIN_USER="${GRAFANA_ADMIN_USER:-admin}"
 if (( ${#GRAFANA_ADMIN_PASSWORD} < 24 )); then
   printf 'GRAFANA_ADMIN_PASSWORD must contain at least 24 characters.\n' >&2
@@ -23,6 +27,13 @@ if (( ${#GRAFANA_ADMIN_PASSWORD} < 24 )); then
 fi
 if (( ${#MONITORING_API_TOKEN} < 32 )); then
   printf 'MONITORING_API_TOKEN must contain at least 32 characters.\n' >&2
+  exit 2
+fi
+MONITORING_READ_TOKEN="${MONITORING_READ_TOKEN:-$MONITORING_API_TOKEN}"
+MONITORING_INGEST_TOKEN="${MONITORING_INGEST_TOKEN:-$MONITORING_API_TOKEN}"
+MONITORING_SETTINGS_TOKEN="${MONITORING_SETTINGS_TOKEN:-$MONITORING_API_TOKEN}"
+if (( ${#MONITORING_READ_TOKEN} < 32 || ${#MONITORING_INGEST_TOKEN} < 32 || ${#MONITORING_SETTINGS_TOKEN} < 32 )); then
+  printf 'Split Monitoring API tokens must contain at least 32 characters.\n' >&2
   exit 2
 fi
 ASSISTANT_ENABLED="${ASSISTANT_ENABLED:-false}"
@@ -34,8 +45,27 @@ PHOTO_STORAGE_WARNING_BYTES="${PHOTO_STORAGE_WARNING_BYTES:-8589934592}"
 TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
 TELEGRAM_OWNER_ID="${TELEGRAM_OWNER_ID:-159769594}"
 TELEGRAM_CHAT_ID="${TELEGRAM_CHAT_ID:-159769594}"
-OBSERVER_MODEL="${OBSERVER_MODEL:-$LLM_ASSISTANT_MODEL}"
-export ASSISTANT_ENABLED LLM_ASSISTANT_MODEL LLM_EMBEDDING_MODEL LLM_EMBEDDING_BASE_URL LLM_EMBEDDING_API_KEY PHOTO_STORAGE_WARNING_BYTES GRAFANA_ADMIN_USER GRAFANA_ADMIN_PASSWORD TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID TELEGRAM_CHAT_ID OBSERVER_MODEL
+OBSERVER_MODEL="${OBSERVER_MODEL:-deepseek/deepseek-v4.1-flash-1214}"
+if [[ "$OBSERVER_MODEL" != 'deepseek/deepseek-v4.1-flash-1214' ]]; then
+  printf 'OBSERVER_MODEL must be deepseek/deepseek-v4.1-flash-1214.\n' >&2
+  exit 2
+fi
+OBSERVER_CONTEXT_TOKENS="${OBSERVER_CONTEXT_TOKENS:-65536}"
+OBSERVER_OUTPUT_TOKENS="${OBSERVER_OUTPUT_TOKENS:-4096}"
+OBSERVER_RECENT_MESSAGES="${OBSERVER_RECENT_MESSAGES:-12}"
+if [[ ! "$OBSERVER_CONTEXT_TOKENS" =~ ^[0-9]+$ ]] || ((OBSERVER_CONTEXT_TOKENS < 8192 || OBSERVER_CONTEXT_TOKENS > 1048576)); then
+  printf 'OBSERVER_CONTEXT_TOKENS must be between 8192 and 1048576.\n' >&2
+  exit 2
+fi
+if [[ ! "$OBSERVER_OUTPUT_TOKENS" =~ ^[0-9]+$ ]] || ((OBSERVER_OUTPUT_TOKENS < 256 || OBSERVER_OUTPUT_TOKENS > 32768)); then
+  printf 'OBSERVER_OUTPUT_TOKENS must be between 256 and 32768.\n' >&2
+  exit 2
+fi
+if [[ ! "$OBSERVER_RECENT_MESSAGES" =~ ^[0-9]+$ ]] || ((OBSERVER_RECENT_MESSAGES < 1 || OBSERVER_RECENT_MESSAGES > 50)); then
+  printf 'OBSERVER_RECENT_MESSAGES must be between 1 and 50.\n' >&2
+  exit 2
+fi
+export ASSISTANT_ENABLED LLM_ASSISTANT_MODEL LLM_EMBEDDING_MODEL LLM_EMBEDDING_BASE_URL LLM_EMBEDDING_API_KEY PHOTO_STORAGE_WARNING_BYTES GRAFANA_ADMIN_USER GRAFANA_ADMIN_PASSWORD MONITORING_READ_TOKEN MONITORING_INGEST_TOKEN MONITORING_SETTINGS_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID TELEGRAM_CHAT_ID OBSERVER_MODEL OBSERVER_CONTEXT_TOKENS OBSERVER_OUTPUT_TOKENS OBSERVER_RECENT_MESSAGES
 
 if [[ "$ASSISTANT_ENABLED" != 'true' && "$ASSISTANT_ENABLED" != 'false' ]]; then
   printf 'ASSISTANT_ENABLED must be true or false.\n' >&2
@@ -62,7 +92,7 @@ if [[ ! "$PHOTO_STORAGE_WARNING_BYTES" =~ ^[1-9][0-9]*$ ]] \
   exit 2
 fi
 
-for value in "$LLM_BASE_URL" "$LLM_API_KEY" "$LLM_VISION_MODEL" "$LLM_TEXT_MODEL" "$APP_ACCESS_TOKEN" "$ASSISTANT_ENABLED" "$LLM_ASSISTANT_MODEL" "$LLM_EMBEDDING_MODEL" "$LLM_EMBEDDING_BASE_URL" "$LLM_EMBEDDING_API_KEY" "$GRAFANA_ADMIN_USER" "$GRAFANA_ADMIN_PASSWORD" "$MONITORING_API_TOKEN" "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_OWNER_ID" "$TELEGRAM_CHAT_ID" "$OBSERVER_MODEL"; do
+for value in "$LLM_BASE_URL" "$LLM_API_KEY" "$LLM_VISION_MODEL" "$LLM_TEXT_MODEL" "$APP_ACCESS_TOKEN" "$ASSISTANT_ENABLED" "$LLM_ASSISTANT_MODEL" "$LLM_EMBEDDING_MODEL" "$LLM_EMBEDDING_BASE_URL" "$LLM_EMBEDDING_API_KEY" "$GRAFANA_ADMIN_USER" "$GRAFANA_ADMIN_PASSWORD" "$MONITORING_API_TOKEN" "$MONITORING_READ_TOKEN" "$MONITORING_INGEST_TOKEN" "$MONITORING_SETTINGS_TOKEN" "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_OWNER_ID" "$TELEGRAM_CHAT_ID" "$OBSERVER_MODEL"; do
   if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
     printf 'Deployment environment values must not contain line breaks.\n' >&2
     exit 2
@@ -154,10 +184,16 @@ values = {
     "GRAFANA_ADMIN_USER": os.environ["GRAFANA_ADMIN_USER"],
     "GRAFANA_ADMIN_PASSWORD": os.environ["GRAFANA_ADMIN_PASSWORD"],
     "MONITORING_API_TOKEN": os.environ["MONITORING_API_TOKEN"],
+    "MONITORING_READ_TOKEN": os.environ["MONITORING_READ_TOKEN"],
+    "MONITORING_INGEST_TOKEN": os.environ["MONITORING_INGEST_TOKEN"],
+    "MONITORING_SETTINGS_TOKEN": os.environ["MONITORING_SETTINGS_TOKEN"],
     "TELEGRAM_BOT_TOKEN": os.environ["TELEGRAM_BOT_TOKEN"],
     "TELEGRAM_OWNER_ID": os.environ["TELEGRAM_OWNER_ID"],
     "TELEGRAM_CHAT_ID": os.environ["TELEGRAM_CHAT_ID"],
     "OBSERVER_MODEL": os.environ["OBSERVER_MODEL"],
+    "OBSERVER_CONTEXT_TOKENS": os.environ["OBSERVER_CONTEXT_TOKENS"],
+    "OBSERVER_OUTPUT_TOKENS": os.environ["OBSERVER_OUTPUT_TOKENS"],
+    "OBSERVER_RECENT_MESSAGES": os.environ["OBSERVER_RECENT_MESSAGES"],
 }
 
 with open(sys.argv[1], "w", encoding="utf-8") as env_file:
@@ -166,23 +202,33 @@ with open(sys.argv[1], "w", encoding="utf-8") as env_file:
 PY
 chmod 600 "$env_file"
 
+release_stage="$temp_dir/release"
+mkdir -p "$release_stage/monitoring" "$release_stage/monitoring-managed/grafana/dashboards" "$release_stage/control"
+cp deploy/compose.yml "$release_stage/compose.yml"
+cp deploy/compose.build.yml "$release_stage/compose.build.yml"
+cp deploy/apply-release-remote.sh "$release_stage/apply-release-remote.sh"
+cp "$env_file" "$release_stage/.env"
+cp -R deploy/monitoring/. "$release_stage/monitoring/"
+cp -R deploy/monitoring-managed/. "$release_stage/monitoring-managed/"
+cp deploy/monitoring/control/controller.py "$release_stage/control/controller.py"
+chmod 600 "$release_stage/.env"
+chmod 755 "$release_stage/apply-release-remote.sh"
+
 ssh -T "${ssh_options[@]}" "$SSH_HOST" \
   'sudo -n /usr/local/sbin/gde-install-docker'
 
 ssh -T "${ssh_options[@]}" "$SSH_HOST" \
-  'mkdir -p /opt/gde && chmod 700 /opt/gde'
-scp "${ssh_options[@]}" deploy/compose.yml "$SSH_HOST:/opt/gde/compose.yml"
-scp -r "${ssh_options[@]}" deploy/monitoring "$SSH_HOST:/opt/gde/monitoring"
-ssh -T "${ssh_options[@]}" "$SSH_HOST" 'chmod -R a+rX /opt/gde/monitoring'
-ssh -T "${ssh_options[@]}" "$SSH_HOST" 'chmod 644 /opt/gde/compose.yml'
-ssh -T "${ssh_options[@]}" "$SSH_HOST" 'umask 077; cat > /opt/gde/.env' < "$env_file"
+  "mkdir -p '/opt/gde/deploy-staging/$GITHUB_SHA' && chmod 700 /opt/gde"
+scp -r "${ssh_options[@]}" "$release_stage/." "$SSH_HOST:/opt/gde/deploy-staging/$GITHUB_SHA/"
+ssh -T "${ssh_options[@]}" "$SSH_HOST" \
+  "chmod 600 '/opt/gde/deploy-staging/$GITHUB_SHA/.env' && chmod 755 '/opt/gde/deploy-staging/$GITHUB_SHA/apply-release-remote.sh'"
 
 printf '%s' "$GITHUB_TOKEN" | ssh -T "${ssh_options[@]}" "$SSH_HOST" \
   "docker login ghcr.io --username '$GITHUB_ACTOR' --password-stdin"
 registry_logged_in=1
 
 ssh -T "${ssh_options[@]}" "$SSH_HOST" \
-  'cd /opt/gde && docker compose pull && docker compose up -d --remove-orphans --wait --wait-timeout 180 && docker image prune -af'
+  "bash '/opt/gde/deploy-staging/$GITHUB_SHA/apply-release-remote.sh' '$GITHUB_SHA'"
 
 ssh -T "${ssh_options[@]}" "$SSH_HOST" 'docker logout ghcr.io >/dev/null'
 registry_logged_in=0

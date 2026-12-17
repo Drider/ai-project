@@ -17,6 +17,14 @@ function moscowParts(date=new Date()) {
   return Object.fromEntries(parts.map(p=>[p.type,p.value]))
 }
 function localMidnight(dateString:string) { return new Date(`${dateString}T00:00:00+03:00`) }
+export function isDailyReportDue(now:Date, reportTime:string) {
+  const local=moscowParts(now)
+  return `${local.hour}:${local.minute}`>=reportTime
+}
+
+export function isErrorRateAlert(calls:number,errors:number,minimumCalls:number,thresholdPercent:number) {
+  return calls>=minimumCalls&&calls>0&&errors>=0&&errors<=calls&&errors/calls*100>=thresholdPercent
+}
 
 export function startScheduler(store:Store) {
   let busy=false
@@ -42,17 +50,19 @@ export function startScheduler(store:Store) {
       }
       const recent=store.recent(new Date(now.getTime()-currentSettings.errorWindowMinutes*60000).toISOString()) as Array<{status:string;startedAt:string}>
       const completed=recent.filter(row=>row.status==='success'||row.status==='error')
-      const latest=completed.slice(0,currentSettings.minimumCalls)
-      const errors=latest.filter(row=>row.status==='error').length
-      if(latest.length>=currentSettings.minimumCalls&&errors/latest.length*100>=currentSettings.errorRatePercent&&!store.wasDelivered(`error-rate:${date}:${local.hour}:${minute.slice(0,1)}`)) {
+      const windowStats=store.recentStats(new Date(now.getTime()-currentSettings.errorWindowMinutes*60000).toISOString())
+      const windowCalls=Number(windowStats.calls??0)
+      const windowErrors=Number(windowStats.errors??0)
+      if(isErrorRateAlert(windowCalls,windowErrors,currentSettings.minimumCalls,currentSettings.errorRatePercent)&&!store.wasDelivered(`error-rate:${date}:${local.hour}:${minute.slice(0,1)}`)) {
         const key=`error-rate:${date}:${local.hour}:${minute.slice(0,1)}`
-        if(await notifyOwner(`Всплеск ошибок: ${errors}/${latest.length} (${(100*errors/latest.length).toFixed(1)}%) за последние ${currentSettings.errorWindowMinutes} минут. Порог — ${currentSettings.errorRatePercent}%.`)) store.markDelivered(key)
+        if(await notifyOwner(`Всплеск ошибок: ${windowErrors}/${windowCalls} (${(100*windowErrors/windowCalls).toFixed(1)}%) за последние ${currentSettings.errorWindowMinutes} минут. Порог — ${currentSettings.errorRatePercent}%.`)) store.markDelivered(key)
       }
       const consecutive=completed.slice(0,currentSettings.consecutiveFailures).every(row=>row.status==='error')
       if(completed.length>=currentSettings.consecutiveFailures&&consecutive&&!store.wasDelivered(`consecutive:${date}`)) {
         if(await notifyOwner(`${currentSettings.consecutiveFailures} неудачных обращения к модели подряд. Проверьте /status и отчёт.`)) store.markDelivered(`consecutive:${date}`)
       }
-      if(Number(local.hour)>=10) {
+      const reportTime=store.getSetting('reportTime')?.value??'10:00'
+      if(isDailyReportDue(now,reportTime)) {
         const reportKey=`daily:${date}`
         if(!store.wasDelivered(reportKey)) {
           const from=new Date(dayStart.getTime()-86400000).toISOString()
@@ -62,7 +72,8 @@ export function startScheduler(store:Store) {
           const observer=rows.find(r=>r.source==='observer')
           const top=store.top(from,to,'cost',3) as Array<{model:string;costRub:number|null}>
           const slow=store.top(from,to,'duration',3) as Array<{model:string;durationMs:number}>
-          if(await notifyOwner(`Ежедневная сводка · ${new Date(dayStart.getTime()-86400000).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'})} МСК\nРасход ${totals.cost.toFixed(2)} ₽ (наблюдатель ${Number(observer?.costRub||0).toFixed(2)} ₽)\nВызовы ${totals.calls}; ошибки провайдера ${totals.errors} (${totals.calls?(100*totals.errors/totals.calls).toFixed(1):'0.0'}%)\nОшибки обработки помощника: ${totals.diagnostics}\nТокены: вход ${totals.input}; выход ${totals.output}\nНеизвестная стоимость: ${totals.unknown}\nДорогие вызовы: ${top.map((r)=>`${r.model} ${Number(r.costRub).toFixed(2)} ₽`).join('; ')||'нет данных'}\nМедленные вызовы: ${slow.map((r)=>`${r.model} ${(r.durationMs/1000).toFixed(1)} с`).join('; ')||'нет данных'}`)) store.markDelivered(reportKey)
+          const toolCalls=store.toolSummary(from,to) as Array<{toolName:string;calls:number;errors:number}>
+          if(await notifyOwner(`Ежедневная сводка · ${new Date(dayStart.getTime()-86400000).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'})} МСК\nРасход ${totals.cost.toFixed(2)} ₽ (наблюдатель ${Number(observer?.costRub||0).toFixed(2)} ₽)\nВызовы ${totals.calls}; ошибки провайдера ${totals.errors} (${totals.calls?(100*totals.errors/totals.calls).toFixed(1):'0.0'}%)\nОшибки обработки помощника: ${totals.diagnostics}\nТокены: вход ${totals.input}; выход ${totals.output}\nНеизвестная стоимость: ${totals.unknown}\nИнструменты: ${toolCalls.map(row=>`${row.toolName}: ${row.calls} (ошибок ${row.errors})`).join('; ')||'вызовов нет'}\nДорогие вызовы: ${top.map((r)=>`${r.model} ${Number(r.costRub).toFixed(2)} ₽`).join('; ')||'нет данных'}\nМедленные вызовы: ${slow.map((r)=>`${r.model} ${(r.durationMs/1000).toFixed(1)} с`).join('; ')||'нет данных'}`)) store.markDelivered(reportKey)
         }
       }
     } catch { /* next tick retries; API gaps are reported in /status */ }

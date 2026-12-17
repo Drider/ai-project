@@ -1,0 +1,21 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": false,
+  "graphTooltip": 0,
+  "panels": [],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "observer",
+    "managed"
+  ],
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "title": "Observer managed metrics",
+  "uid": "observer-managed",
+  "version": 1
+}

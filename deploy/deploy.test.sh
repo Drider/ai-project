@@ -17,7 +17,7 @@ SSH_PRIVATE_KEY='not a private key' \
 SSH_KNOWN_HOSTS='example.invalid ssh-ed25519 AAAATEST' \
 GITHUB_TOKEN='test-token' \
 GITHUB_ACTOR='test-user' \
-GITHUB_SHA='sha-test' \
+GITHUB_SHA='deadbeef' \
 GITHUB_REPOSITORY='Drider/ai-project' \
 DOMAIN='example.test' \
 LLM_BASE_URL='https://llm.example.invalid/v1' \
@@ -43,7 +43,7 @@ SSH_PRIVATE_KEY="$(cat "$temp_dir/test-key")" \
 SSH_KNOWN_HOSTS='example.invalid ssh-ed25519 AAAATEST' \
 GITHUB_TOKEN='test-token' \
 GITHUB_ACTOR='test-user' \
-GITHUB_SHA='sha-test' \
+GITHUB_SHA='deadbeef' \
 GITHUB_REPOSITORY='Drider/ai-project' \
 DOMAIN='example.test' \
 LLM_BASE_URL='https://llm.example.invalid/v1' \
@@ -89,15 +89,30 @@ fi
 
 shift
 remote_command="${1:-}"
-if [[ "$remote_command" == *'cat > /opt/gde/.env'* ]]; then
-  cat > "$DEPLOY_TEST_ENV_CAPTURE"
-elif [[ "$remote_command" == *'docker login'* ]]; then
+if [[ "$remote_command" == *'docker login'* ]]; then
   cat >/dev/null
+elif [[ "$remote_command" == *'apply-release-remote.sh'* ]]; then
+  exit 0
 fi
 SH
 
 cat > "$temp_dir/bin/scp" <<'SH'
 #!/usr/bin/env bash
+set -euo pipefail
+source_path=''
+while (($#)); do
+  case "$1" in
+    -r) shift ;;
+    -i|-o) shift 2 ;;
+    *)
+      if [[ -z "$source_path" ]]; then source_path="$1"; fi
+      shift
+      ;;
+  esac
+done
+if [[ "$source_path" == */release/. ]]; then
+  cp "$source_path/.env" "$DEPLOY_TEST_ENV_CAPTURE"
+fi
 exit 0
 SH
 
@@ -113,7 +128,7 @@ SSH_PRIVATE_KEY="$(cat "$temp_dir/test-key")" \
 SSH_KNOWN_HOSTS='example.invalid ssh-ed25519 AAAATEST' \
 GITHUB_TOKEN='test-token' \
 GITHUB_ACTOR='test-user' \
-GITHUB_SHA='sha-test' \
+GITHUB_SHA='deadbeef' \
 GITHUB_REPOSITORY='Drider/ai-project' \
 DOMAIN='example.test' \
 LLM_BASE_URL='https://llm.example.invalid/v1' \
@@ -123,6 +138,9 @@ LLM_TEXT_MODEL='test-text' \
 APP_ACCESS_TOKEN='test-app-access-token-at-least-32-chars' \
 GRAFANA_ADMIN_PASSWORD='test-grafana-admin-password-at-least-24-chars' \
 MONITORING_API_TOKEN='test-monitoring-api-token-at-least-32-chars' \
+MONITORING_READ_TOKEN='test-monitoring-read-token-at-least-32-chars' \
+MONITORING_INGEST_TOKEN='test-monitoring-ingest-token-at-least-32-chars' \
+MONITORING_SETTINGS_TOKEN='test-monitoring-settings-token-at-least-32-chars' \
 ASSISTANT_ENABLED='true' \
 LLM_ASSISTANT_MODEL='test-assistant' \
 LLM_EMBEDDING_MODEL='test-embedding' \
@@ -141,10 +159,17 @@ fi
 for expected in \
   "ASSISTANT_ENABLED='true'" \
   "MONITORING_API_TOKEN='test-monitoring-api-token-at-least-32-chars'" \
+  "MONITORING_READ_TOKEN='test-monitoring-read-token-at-least-32-chars'" \
+  "MONITORING_INGEST_TOKEN='test-monitoring-ingest-token-at-least-32-chars'" \
+  "MONITORING_SETTINGS_TOKEN='test-monitoring-settings-token-at-least-32-chars'" \
   "GRAFANA_ADMIN_PASSWORD='test-grafana-admin-password-at-least-24-chars'" \
   "TELEGRAM_OWNER_ID='159769594'" \
   "TELEGRAM_CHAT_ID='159769594'" \
   "LLM_ASSISTANT_MODEL='test-assistant'" \
+  "OBSERVER_MODEL='deepseek/deepseek-v4.1-flash-1214'" \
+  "OBSERVER_CONTEXT_TOKENS='65536'" \
+  "OBSERVER_OUTPUT_TOKENS='4096'" \
+  "OBSERVER_RECENT_MESSAGES='12'" \
   "LLM_EMBEDDING_MODEL='test-embedding'" \
   "LLM_EMBEDDING_BASE_URL='https://embed.example.invalid/v1'" \
   "LLM_EMBEDDING_API_KEY='test-embedding-key'"; do
