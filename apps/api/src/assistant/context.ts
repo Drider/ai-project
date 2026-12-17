@@ -61,10 +61,21 @@ function turnExchanges(events: ContextHistory['completedTurns'][number]): ModelE
   const out: ModelExchange[] = []
   let pendingCalls: Array<{ id: string; name: string; input: unknown }> = []
   let pendingResults: Array<{ id: string; name: string; output: unknown }> = []
-  const flush = () => {
-    if (pendingCalls.length) out.push({ role: 'calls', calls: pendingCalls })
-    if (pendingResults.length) out.push({ role: 'results', results: pendingResults })
+  // Action state events can be persisted before the write tool's result; defer them so they cannot split the SDK exchange.
+  let deferredParts: ContextHistory['completedTurns'][number][number]['part'][] = []
+  const appendPart = (part: ContextHistory['completedTurns'][number][number]['part']) => {
+    if (part.type === 'user_message') out.push({ role: 'user', text: part.text })
+    else if (part.type === 'assistant_reply') out.push({ role: 'assistant', text: part.reply.text })
+    else if (part.type === 'notice') out.push({ role: 'user', text: `Системный факт (${part.code}): ${part.text}` })
+    else if (part.type === 'action' && part.state) out.push({ role: 'user', text: `Системное состояние изменения: ${safeJson(part.state)}` })
+  }
+  const flushToolExchange = (): boolean => {
+    const resultsByCall = new Map(pendingResults.map((result) => [result.id, result] as const))
+    if (!pendingCalls.length || !pendingCalls.every((call) => resultsByCall.has(call.id))) return false
+    out.push({ role: 'calls', calls: pendingCalls })
+    out.push({ role: 'results', results: pendingCalls.map((call) => resultsByCall.get(call.id)!) })
     pendingCalls = []; pendingResults = []
+    return true
   }
   for (const { part } of events) {
     if (part.type === 'tool_call') {
@@ -74,15 +85,17 @@ function turnExchanges(events: ContextHistory['completedTurns'][number]): ModelE
     if (part.type === 'tool_result') {
       const call = events.find(({ part: candidate }) => candidate.type === 'tool_call' && candidate.toolCallId === part.toolCallId)?.part
       if (call?.type === 'tool_call') pendingResults.push({ id: part.toolCallId, name: call.name, output: part.outcome })
+      if (flushToolExchange()) {
+        for (const deferred of deferredParts) appendPart(deferred)
+        deferredParts = []
+      }
       continue
     }
-    flush()
-    if (part.type === 'user_message') out.push({ role: 'user', text: part.text })
-    else if (part.type === 'assistant_reply') out.push({ role: 'assistant', text: part.reply.text })
-    else if (part.type === 'notice') out.push({ role: 'user', text: `Системный факт (${part.code}): ${part.text}` })
-    else if (part.type === 'action' && part.state) out.push({ role: 'user', text: `Системное состояние изменения: ${safeJson(part.state)}` })
+    if (pendingCalls.length) deferredParts.push(part)
+    else appendPart(part)
   }
-  flush()
+  flushToolExchange()
+  for (const deferred of deferredParts) appendPart(deferred)
   return out
 }
 
