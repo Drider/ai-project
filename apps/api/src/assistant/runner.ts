@@ -25,13 +25,35 @@ function failureOutcome(code: string): ToolOutcome {
   return { status: 'error', error: { code, message: 'Вызов инструмента не выполнен.', retryable: false } }
 }
 
-function parseReply(value: unknown): AssistantReply | null {
+function parseReply(value: unknown, evidence: Map<string, SourceRef[]>): AssistantReply | null {
   let candidate = value
   if (typeof candidate === 'string') {
-    try { candidate = JSON.parse(candidate) as unknown } catch { return null }
+    const text = candidate.trim().replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '')
+    try { candidate = JSON.parse(text) as unknown }
+    catch {
+      if (!text || text.length > 4000 || evidence.size === 0) return null
+      return { kind: text.endsWith('?') || text.endsWith('？') ? 'clarification' : 'answer', text, sources: trustedSources(evidence) }
+    }
   }
   const parsed = assistantReply.safeParse(candidate)
-  return parsed.success ? parsed.data : null
+  if (parsed.success && citationsValid(parsed.data, evidence)) return parsed.data
+
+  if (!candidate || typeof candidate !== 'object' || evidence.size === 0) return null
+  const raw = candidate as Record<string, unknown>
+  if (typeof raw.text !== 'string' || !raw.text.trim() || raw.text.length > 4000) return null
+  return {
+    kind: raw.kind === 'clarification' ? 'clarification' : 'answer',
+    text: raw.text.trim(),
+    sources: trustedSources(evidence),
+  }
+}
+
+function trustedSources(evidence: Map<string, SourceRef[]>): SourceRef[] {
+  const unique = new Map<string, SourceRef>()
+  for (const refs of evidence.values()) for (const ref of refs) {
+    unique.set(`${ref.toolCallId}:${ref.entity}:${ref.entityId}:${ref.placeId}:${ref.match}`, ref)
+  }
+  return [...unique.values()].slice(0, 20)
 }
 
 function refsFromOutcome(toolCallId: string, outcome: ToolOutcome): SourceRef[] {
@@ -122,8 +144,8 @@ export function createAssistantRunner(options: {
           if (!Array.isArray(step.calls)) { fail('invalid_reply'); return }
           if (step.calls.length === 0) {
             if (hadToolError) { fail('tool_error'); return }
-            const parsed = parseReply(step.reply)
-            if (!parsed || !citationsValid(parsed, evidence)) { fail('invalid_reply'); return }
+            const parsed = parseReply(step.reply, evidence)
+            if (!parsed) { fail('invalid_reply'); return }
             repository.appendEvents(turnId, [{ type: 'assistant_reply', reply: parsed }])
             repository.finishTurn(turnId, 'completed')
             return

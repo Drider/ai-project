@@ -113,6 +113,40 @@ describe('assistant runner', () => {
     fixture.close()
   })
 
+  it('accepts a plain text final answer after a successful tool call and attaches only server evidence', async () => {
+    const fixture = createAssistantFixture()
+    const place = fixture.store.createPlace({ name: 'Инструменты', location: 'гараж', hint: null })
+    fixture.store.addItems(place.id, [{ name: 'Шестерня', details: null }])
+    const turn = enqueue(fixture, 'Сколько записей вещей?')
+    const { tools } = registry(fixture)
+    const model = scriptedModel([
+      { calls: [{ id: 'count-1', name: 'count_inventory', input: { entity: 'items' } }], reply: null },
+      { calls: [], reply: 'В инвентаре одна запись вещи.' },
+    ])
+    await createAssistantRunner({ repository: fixture.repository, tools, model, clock }).run(turn.id, new AbortController().signal)
+    expect(fixture.repository.getTurn(turn.id)?.status).toBe('completed')
+    expect(events(fixture, turn.conversationId)).toContainEqual({ type: 'assistant_reply', reply: { kind: 'answer', text: 'В инвентаре одна запись вещи.', sources: [] } })
+    fixture.close()
+  })
+
+  it('replaces model supplied invalid citations with references from successful tools', async () => {
+    const fixture = createAssistantFixture()
+    const place = fixture.store.createPlace({ name: 'Инструменты', location: 'гараж', hint: null })
+    const [item] = fixture.store.addItems(place.id, [{ name: 'Шестерня', details: null }])!
+    const turn = enqueue(fixture, 'Найди шестерню')
+    const search: SearchResult = { hits: [{ reference: { entity: 'item', entityId: item!.id, placeId: place.id, match: 'direct' }, entity: { id: item!.id, name: item!.name }, excerpt: item!.name, photoIds: [] }], coverage: 'full', warnings: [], truncated: false }
+    const { tools } = registry(fixture, { search: async () => search })
+    const model = scriptedModel([
+      { calls: [{ id: 'search-1', name: 'search_inventory', input: { query: 'шестерня' } }], reply: null },
+      { calls: [], reply: { kind: 'answer', text: 'Нашёл шестерню.', sources: [{ toolCallId: 'made-up-call', entity: 'item', entityId: 999, placeId: 999, match: 'direct' }] } },
+    ])
+    await createAssistantRunner({ repository: fixture.repository, tools, model, clock }).run(turn.id, new AbortController().signal)
+    const reply = events(fixture, turn.conversationId).find((part) => part.type === 'assistant_reply')
+    expect(fixture.repository.getTurn(turn.id)?.status).toBe('completed')
+    expect(reply).toMatchObject({ type: 'assistant_reply', reply: { text: 'Нашёл шестерню.', sources: [{ toolCallId: 'search-1', entity: 'item', entityId: item!.id, placeId: place.id }] } })
+    fixture.close()
+  })
+
   it('executes at most eight calls and stops the turn at the limit', async () => {
     const fixture = createAssistantFixture()
     const turn = enqueue(fixture, 'Посчитай восемь раз')
