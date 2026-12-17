@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node src/server.ts"
+    "start": "node src/server.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@hono/node-server": "2.1.12",
@@ -14,6 +16,7 @@
   "devDependencies": {
     "@types/better-sqlite3": "9.6.0",
     "@types/node": "^24.0.0",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "vitest": "5.1.2"
   }
 }

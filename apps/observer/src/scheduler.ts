@@ -24,6 +24,7 @@ export function startScheduler(store:Store) {
     try {
       const now=new Date()
       const local=moscowParts(now)
+      const minute=local.minute??'00'
       const date=`${local.year}-${local.month}-${local.day}`
       const dayStart=localMidnight(date)
       const settings=await api('/internal/settings')
@@ -40,8 +41,8 @@ export function startScheduler(store:Store) {
       const completed=recent.filter(row=>row.status==='success'||row.status==='error')
       const latest=completed.slice(0,settings.minimumCalls)
       const errors=latest.filter(row=>row.status==='error').length
-      if(latest.length>=settings.minimumCalls&&errors/latest.length*100>=settings.errorRatePercent&&!store.wasDelivered(`error-rate:${date}:${local.hour}:${local.minute.slice(0,1)}`)) {
-        const key=`error-rate:${date}:${local.hour}:${local.minute.slice(0,1)}`
+      if(latest.length>=settings.minimumCalls&&errors/latest.length*100>=settings.errorRatePercent&&!store.wasDelivered(`error-rate:${date}:${local.hour}:${minute.slice(0,1)}`)) {
+        const key=`error-rate:${date}:${local.hour}:${minute.slice(0,1)}`
         if(await notifyOwner(`Всплеск ошибок: ${errors}/${latest.length} (${(100*errors/latest.length).toFixed(1)}%) за последние ${settings.errorWindowMinutes} минут. Порог — ${settings.errorRatePercent}%.`)) store.markDelivered(key)
       }
       const consecutive=completed.slice(0,settings.consecutiveFailures).every(row=>row.status==='error')
