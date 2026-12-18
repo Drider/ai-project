@@ -27,6 +27,7 @@ fi
 
 install -o root -g root -m 0755 "$staging_dir/install-docker.sh" /usr/local/sbin/gde-install-docker
 /usr/local/sbin/gde-install-docker
+install -o root -g root -m 0755 "$staging_dir/source/deploy/configure-log-storage.sh" /usr/local/sbin/gde-configure-log-storage
 
 if ! id deploy >/dev/null 2>&1; then
   useradd --create-home --shell /bin/bash deploy
@@ -139,6 +140,10 @@ systemctl_bin="$(command -v systemctl)"
 printf 'deploy ALL=(root) NOPASSWD: %s restart gde-monitoring-control.service\n' "$systemctl_bin" > /etc/sudoers.d/gde-monitoring-control
 chmod 0440 /etc/sudoers.d/gde-monitoring-control
 visudo -cf /etc/sudoers.d/gde-monitoring-control >/dev/null
+printf '%s\n' 'deploy ALL=(root) NOPASSWD: /usr/local/sbin/gde-configure-log-storage ""' > /etc/sudoers.d/gde-log-storage
+chmod 0440 /etc/sudoers.d/gde-log-storage
+visudo -cf /etc/sudoers.d/gde-log-storage >/dev/null
+/usr/local/sbin/gde-configure-log-storage
 install -o deploy -g deploy -m 0644 "$staging_dir/compose.build.yml" "$app_dir/compose.build.yml"
 install -o deploy -g deploy -m 0600 "$staging_dir/.env" "$app_dir/.env"
 

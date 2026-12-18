@@ -1,3 +1,8 @@
+x-logging: &journald-logging
+  driver: journald
+  options:
+    tag: "{{.Name}}"
+
 services:
   api:
     image: ${API_IMAGE:?API_IMAGE is required}
@@ -35,10 +40,7 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
-    logging:
-      options:
-        max-size: 10m
-        max-file: "3"
+    logging: *journald-logging
 
   prometheus:
     image: prom/prometheus:v3.10.0
@@ -56,12 +58,10 @@ services:
       - "9090"
     ports:
       - "127.0.0.1:9090:9090"
+    networks: [default, logs]
     mem_limit: 512m
     cpus: 0.50
-    logging:
-      options:
-        max-size: 10m
-        max-file: "3"
+    logging: *journald-logging
 
   grafana:
     image: grafana/grafana:12.4.0
@@ -85,12 +85,11 @@ services:
       - "127.0.0.1:3030:3000"
     depends_on:
       - prometheus
+      - loki
+    networks: [default, logs]
     mem_limit: 512m
     cpus: 0.50
-    logging:
-      options:
-        max-size: 10m
-        max-file: "3"
+    logging: *journald-logging
 
   node-exporter:
     image: prom/node-exporter:v1.10.2
@@ -104,10 +103,7 @@ services:
       - "9100"
     mem_limit: 64m
     cpus: 0.10
-    logging:
-      options:
-        max-size: 10m
-        max-file: "3"
+    logging: *journald-logging
 
   observer:
     image: ${OBSERVER_IMAGE:?OBSERVER_IMAGE is required}
@@ -135,6 +131,8 @@ services:
       OBSERVER_RECENT_MESSAGES: ${OBSERVER_RECENT_MESSAGES:-12}
       SERVICE_HEALTH_URL: http://api:3000/api/health
       PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+      ALLOY_URL: http://alloy:12345
       OBSERVER_CONFIG_DIR: /etc/gde
     volumes:
       - monitoring-data:/data
@@ -143,6 +141,10 @@ services:
       - "3100"
     ports:
       - "127.0.0.1:3100:3100"
+    depends_on:
+      - loki
+      - alloy
+    networks: [default, logs]
     mem_limit: 256m
     cpus: 0.25
     healthcheck:
@@ -150,10 +152,42 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-    logging:
-      options:
-        max-size: 10m
-        max-file: "3"
+    logging: *journald-logging
+
+  loki:
+    image: grafana/loki:3.7.11
+    restart: always
+    command: ["-config.file=/etc/loki/config.yml"]
+    volumes:
+      - ./monitoring/loki/config.yml:/etc/loki/config.yml:ro
+      - loki-data:/loki
+    expose: ["3100"]
+    networks: [logs]
+    mem_limit: 512m
+    cpus: 0.50
+    logging: *journald-logging
+
+  alloy:
+    image: grafana/alloy:v1.22.1
+    restart: always
+    user: "0:0"
+    command: ["run", "--server.http.listen-addr=0.0.0.0:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      - loki
+    expose: ["12345"]
+    networks: [logs]
+    mem_limit: 128m
+    cpus: 0.15
+    logging: *journald-logging
 
   caddy:
     image: ${WEB_IMAGE:?WEB_IMAGE is required}
@@ -168,10 +202,7 @@ services:
       - "443:443"
     volumes:
       - caddy-data:/data
-    logging:
-      options:
-        max-size: 10m
-        max-file: "3"
+    logging: *journald-logging
 
 volumes:
   api-data:
@@ -179,3 +210,9 @@ volumes:
   prometheus-data:
   grafana-data:
   monitoring-data:
+  loki-data:
+  alloy-data:
+
+networks:
+  logs:
+    internal: true

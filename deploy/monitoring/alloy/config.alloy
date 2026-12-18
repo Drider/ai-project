@@ -1,0 +1,101 @@
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
+loki.process "redact_secrets" {
+  forward_to = [loki.write.local.receiver]
+
+  stage.replace {
+    expression = "(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*"
+    replace    = "[REDACTED]"
+  }
+
+  stage.replace {
+    expression = "(?i)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization|cookie)[\"']?\\s*[:=]\\s*[\"']?[^,;\"']+"
+    replace    = "[REDACTED]"
+  }
+
+  stage.replace {
+    expression = "\\b(?:sk-or-v1-|sk-|gsk_)[A-Za-z0-9_-]{16,}\\b"
+    replace    = "[REDACTED]"
+  }
+
+  stage.replace {
+    expression = "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b"
+    replace    = "[REDACTED]"
+  }
+}
+
+loki.source.journal "api" {
+  path     = "/var/log/journal"
+  max_age  = "168h"
+  matches  = "CONTAINER_NAME=gde-api-1"
+  labels   = { service = "api" }
+  forward_to = [loki.process.redact_secrets.receiver]
+}
+
+loki.source.journal "observer" {
+  path       = "/var/log/journal"
+  max_age    = "168h"
+  matches    = "CONTAINER_NAME=gde-observer-1"
+  labels     = { service = "observer" }
+  forward_to = [loki.process.redact_secrets.receiver]
+}
+
+loki.source.journal "caddy" {
+  path       = "/var/log/journal"
+  max_age    = "168h"
+  matches    = "CONTAINER_NAME=gde-caddy-1"
+  labels     = { service = "caddy" }
+  forward_to = [loki.process.redact_secrets.receiver]
+}
+
+loki.source.journal "prometheus" {
+  path       = "/var/log/journal"
+  max_age    = "168h"
+  matches    = "CONTAINER_NAME=gde-prometheus-1"
+  labels     = { service = "prometheus" }
+  forward_to = [loki.process.redact_secrets.receiver]
+}
+
+loki.source.journal "grafana" {
+  path       = "/var/log/journal"
+  max_age    = "168h"
+  matches    = "CONTAINER_NAME=gde-grafana-1"
+  labels     = { service = "grafana" }
+  forward_to = [loki.process.redact_secrets.receiver]
+}
+
+loki.source.journal "node_exporter" {
+  path       = "/var/log/journal"
+  max_age    = "168h"
+  matches    = "CONTAINER_NAME=gde-node-exporter-1"
+  labels     = { service = "node-exporter" }
+  forward_to = [loki.process.redact_secrets.receiver]
+}
+
+loki.source.journal "loki" {
+  path       = "/var/log/journal"
+  max_age    = "168h"
+  matches    = "CONTAINER_NAME=gde-loki-1"
+  labels     = { service = "loki" }
+  forward_to = [loki.process.redact_secrets.receiver]
+}
+
+loki.source.journal "alloy" {
+  path       = "/var/log/journal"
+  max_age    = "168h"
+  matches    = "CONTAINER_NAME=gde-alloy-1"
+  labels     = { service = "alloy" }
+  forward_to = [loki.process.redact_secrets.receiver]
+}
+
+loki.source.journal "monitoring_control" {
+  path       = "/var/log/journal"
+  max_age    = "168h"
+  matches    = "_SYSTEMD_UNIT=gde-monitoring-control.service"
+  labels     = { service = "monitoring-control" }
+  forward_to = [loki.process.redact_secrets.receiver]
+}

@@ -130,13 +130,15 @@ function isCurrentStatusQuestion(question:string) {
 }
 async function currentServiceStatus() {
   const prometheusURL=process.env.PROMETHEUS_URL??'http://prometheus:9090'
+  const lokiURL=process.env.LOKI_URL??'http://loki:3100'
+  const alloyURL=process.env.ALLOY_URL??'http://alloy:12345'
   const serviceURL=process.env.SERVICE_HEALTH_URL??'http://api:3000/api/health'
-  const readHealth=createServiceHealthReader({serviceURL,monitoringURL:apiURL,prometheusURL,fetch})
+  const readHealth=createServiceHealthReader({serviceURL,monitoringURL:apiURL,prometheusURL,lokiURL,alloyURL,fetch})
   const readTimeseries=createPrometheusReader({baseURL:prometheusURL,fetch})
   const checkedAt=new Date()
   let health:{checkedAt:string;components:Record<string,{status:string;httpStatus?:number;code?:string}>}
   try {health=await readHealth(AbortSignal.timeout(7000)) as typeof health}
-  catch {health={checkedAt:checkedAt.toISOString(),components:{service:{status:'unavailable',code:'health_check_failed'},monitoring:{status:'unavailable',code:'health_check_failed'},prometheus:{status:'unavailable',code:'health_check_failed'}}}}
+  catch {health={checkedAt:checkedAt.toISOString(),components:{service:{status:'unavailable',code:'health_check_failed'},monitoring:{status:'unavailable',code:'health_check_failed'},prometheus:{status:'unavailable',code:'health_check_failed'},loki:{status:'unavailable',code:'health_check_failed'},alloy:{status:'unavailable',code:'health_check_failed'}}}}
   const from=new Date(Date.now()-5*60_000).toISOString()
   const to=new Date().toISOString()
   const definitions=[
@@ -172,7 +174,7 @@ async function currentServiceStatus() {
     if(error)return `${definition.label}: ${error==='no_data'?'нет данных':`недоступно (${error})`}`
     return `${definition.label}: ${samples.map(sample=>`${sample.target?`${sample.target} `:''}${definition.unit==='%'?`${sample.value.toFixed(1)}%`:Number.isInteger(sample.value)?sample.value:sample.value.toFixed(2)} (точка ${new Date(sample.timestamp).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'})} МСК)`).join('; ')}`
   })
-  return `Состояние сервиса · ${new Date().toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК\n${componentLabel('service','API приложения')}\n${componentLabel('monitoring','Monitoring API')}\n${componentLabel('prometheus','Prometheus')}\n\nМетрики Prometheus за последние 5 минут (указано время последней доступной точки):\n${metricLines.join('\n')}`
+  return `Состояние сервиса · ${new Date().toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК\n${componentLabel('service','API приложения')}\n${componentLabel('monitoring','Monitoring API')}\n${componentLabel('prometheus','Prometheus')}\n${componentLabel('loki','Loki / хранилище логов')}\n${componentLabel('alloy','Alloy / сбор журналов')}\n\nМетрики Prometheus за последние 5 минут (указано время последней доступной точки):\n${metricLines.join('\n')}`
 }
 async function report(store:Store,from:Date,to:Date) {
   let rows:Array<{source:string;calls:number;errors:number;assistantDiagnostics:number;inputTokens:number;outputTokens:number;costRub:number;unknownCosts:number;averageDurationMs:number}>
@@ -282,8 +284,10 @@ async function answerQuestion(question:string,context:string,store:Store,memory:
     const prometheusURL=process.env.PROMETHEUS_URL??'http://prometheus:9090'
     const serviceURL=process.env.SERVICE_HEALTH_URL??'http://api:3000/api/health'
     const getTimeseries=createPrometheusReader({baseURL:prometheusURL,fetch})
-    const getServiceHealth=createServiceHealthReader({serviceURL,monitoringURL:apiURL,prometheusURL,fetch})
-    const diagnostic=createDiagnosticToolExecutor({apiURL,apiToken,fetch,getTimeseries,getServiceHealth,proposeSetting:async(key,value)=>{
+    const lokiURL=process.env.LOKI_URL??'http://loki:3100'
+    const alloyURL=process.env.ALLOY_URL??'http://alloy:12345'
+    const getServiceHealth=createServiceHealthReader({serviceURL,monitoringURL:apiURL,prometheusURL,lokiURL,alloyURL,fetch})
+    const diagnostic=createDiagnosticToolExecutor({apiURL,apiToken,lokiURL,fetch,getTimeseries,getServiceHealth,proposeSetting:async(key,value)=>{
       const change=await setPendingSetting(store,repository,key,value,taskId)
       const task=memory.taskState(taskId)
       if(task) memory.saveTaskState(taskId,conversationId,task.version,{...task.state,activeChangeId:change.id,phase:'awaiting_confirmation'})

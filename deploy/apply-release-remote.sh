@@ -14,6 +14,10 @@ if ! sudo -n -l "$systemctl_bin" restart gde-monitoring-control.service >/dev/nu
   printf 'Deployment user cannot restart gde-monitoring-control.service. Run the VPS bootstrap first.\n' >&2
   exit 1
 fi
+if ! sudo -n -l /usr/local/sbin/gde-configure-log-storage >/dev/null 2>&1; then
+  printf 'Deployment user cannot configure bounded journald storage. Run the VPS bootstrap first.\n' >&2
+  exit 1
+fi
 backup=""
 mkdir -p "$root/control-state/releases" "$root/monitoring-managed" "$root/control-state"
 chmod 0700 "$root/control-state" "$root/control-state/releases"
@@ -37,6 +41,9 @@ rollback_release() {
   fi
   set +e
   printf 'Release failed; restoring the previous application revision.\n' >&2
+  if [[ -f "$root/compose.yml" ]]; then
+    /usr/bin/docker compose -f "$root/compose.yml" rm --force --stop loki alloy >/dev/null 2>&1 || true
+  fi
   for item in compose.yml compose.build.yml monitoring .env control/controller.py control-state/controller.env; do
     if [[ -e "$backup/$item" ]]; then
       rm -rf "$root/$item"
@@ -103,6 +110,7 @@ chmod 0600 "$root/.env.next"
 mv "$root/.env.next" "$root/.env"
 
 cd "$root"
+sudo -n /usr/local/sbin/gde-configure-log-storage
 /usr/bin/docker compose -f compose.yml -f monitoring-managed/compose.observer-managed.yml config --quiet
 /usr/bin/docker compose -f compose.yml -f monitoring-managed/compose.observer-managed.yml pull
 /usr/bin/docker compose -f compose.yml -f monitoring-managed/compose.observer-managed.yml up -d --wait --wait-timeout 180
