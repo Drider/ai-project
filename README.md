@@ -158,4 +158,8 @@ API использует постоянный Docker volume `api-data` для б
 - [Сценарии приёмки помощника](docs/assistant/acceptance.md)
 - [Операционный runbook помощника и резервных копий](docs/assistant/runbook.md)
 - [Результаты оценки RAG](docs/assistant/rag-evaluation.md)
+- [Мониторинг сервиса и возможности Telegram-бота](docs/monitoring/README.md)
+- [Настройка и эксплуатация мониторинга](docs/monitoring/operations.md)
+- [Подтверждаемое управление стеком мониторинга](docs/monitoring/control.md)
+- [Приёмка агента мониторинга](docs/monitoring/acceptance.md)
 - [Журнал проверок](.superpowers/sdd/2026-12-15-gde-chto-lezhit/progress.md)
