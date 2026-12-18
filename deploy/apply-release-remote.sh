@@ -9,6 +9,7 @@ fi
 
 root=/opt/gde
 stage="$root/deploy-staging/$release_sha"
+systemctl_bin="$(command -v systemctl)"
 backup=""
 mkdir -p "$root/control-state/releases" "$root/monitoring-managed" "$root/control-state"
 chmod 0700 "$root/control-state" "$root/control-state/releases"
@@ -43,7 +44,7 @@ rollback_release() {
   done
   chmod 0600 "$root/.env" "$root/control-state/controller.env" 2>/dev/null
   if command -v systemctl >/dev/null 2>&1; then
-    sudo -n systemctl restart gde-monitoring-control.service >/dev/null 2>&1
+    sudo -n "$systemctl_bin" restart gde-monitoring-control.service >/dev/null 2>&1
   fi
   if [[ -f "$root/compose.yml" && -f "$root/monitoring-managed/compose.observer-managed.yml" ]]; then
     cd "$root"
@@ -101,7 +102,7 @@ cd "$root"
 /usr/bin/docker compose -f compose.yml -f monitoring-managed/compose.observer-managed.yml config --quiet
 /usr/bin/docker compose -f compose.yml -f monitoring-managed/compose.observer-managed.yml pull
 /usr/bin/docker compose -f compose.yml -f monitoring-managed/compose.observer-managed.yml up -d --wait --wait-timeout 180
-sudo -n systemctl restart gde-monitoring-control.service
+sudo -n "$systemctl_bin" restart gde-monitoring-control.service
 
 domain="$(python3 - "$root/.env" <<'PY'
 import pathlib
