@@ -34,7 +34,14 @@ let nextFlushAt=0
 const telemetryTimer=setInterval(()=>{
   if(flushing||Date.now()<nextFlushAt)return
   flushing=true
-  void telemetry.flush().then(()=>{flushBackoffMs=1000;nextFlushAt=0}).catch(()=>{nextFlushAt=Date.now()+flushBackoffMs;flushBackoffMs=Math.min(60000,flushBackoffMs*2)}).finally(()=>{flushing=false})
+  void telemetry.flush().then((sent)=>{
+    if(sent>0)console.info(`[telemetry] flushed=${sent} pending=${telemetry.size()}`)
+    flushBackoffMs=1000;nextFlushAt=0
+  }).catch((error)=>{
+    const reason=error instanceof Error&&/^telemetry_ingest_\d{3}$/u.test(error.message)?error.message:error instanceof Error&&error.name==='TimeoutError'?'request_timeout':'delivery_failed'
+    console.error(`[telemetry] flush_failed=${reason} pending=${telemetry.size()} retry_in_ms=${flushBackoffMs}`)
+    nextFlushAt=Date.now()+flushBackoffMs;flushBackoffMs=Math.min(60000,flushBackoffMs*2)
+  }).finally(()=>{flushing=false})
 },1000)
 const photos = createPhotoStorage(join(env.dataDir, 'photos'))
 const index = createRagIndexStore(db)

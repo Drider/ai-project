@@ -53,6 +53,30 @@ function record(model: string, operation: Operation, outcome: Outcome, durationS
   if (cost !== undefined) costs.set(key(model, operation), (costs.get(key(model, operation)) ?? 0) + cost)
 }
 
+function tokenCount(value: unknown): number | undefined {
+  const total = typeof value === 'number'
+    ? value
+    : value && typeof value === 'object' && 'total' in value
+      ? (value as { total?: unknown }).total
+      : undefined
+  return typeof total === 'number' && Number.isFinite(total) && total >= 0
+    ? Math.round(total)
+    : undefined
+}
+
+function normalizeUsage(usage: unknown): { inputTokens?: number; outputTokens?: number; totalTokens?: number } | undefined {
+  if (!usage || typeof usage !== 'object') return undefined
+  const value = usage as { inputTokens?: unknown; outputTokens?: unknown; totalTokens?: unknown }
+  const inputTokens = tokenCount(value.inputTokens)
+  const outputTokens = tokenCount(value.outputTokens)
+  const totalTokens = tokenCount(value.totalTokens)
+  return {
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
+    ...(totalTokens === undefined ? {} : { totalTokens }),
+  }
+}
+
 function redactedText(value:string, limit=16384) {
   return value.replace(/\bBearer\s+[^\s"'<>]+/giu,'Bearer [redacted]')
     .replace(/(["']?(?:x-?api[_-]?key|api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|token|client[_-]?secret|secret|password|cookie|set-cookie)["']?\s*[:=]\s*)["'][^"']*["']/giu,'$1"[redacted]"')
@@ -131,7 +155,7 @@ function emitModelEvent(model: string, operation: Operation, status: Outcome, st
   const eventId = crypto.randomUUID()
   void sendEvent({
     eventId, traceId: traceContext.getStore() ?? eventId, startedAt, finishedAt: new Date().toISOString(), source: 'service', operation, model,
-    status, durationMs, inputTokens: usage?.inputTokens ?? null, outputTokens: usage?.outputTokens ?? null,
+    status, durationMs: Math.max(0, Math.round(durationMs)), inputTokens: usage?.inputTokens ?? null, outputTokens: usage?.outputTokens ?? null,
     costRub: cost ?? null, costQuality: cost === undefined ? 'unknown' : 'reported', toolName: null,
     phase: 'model_call', errorCode: errorCode ?? null, diagnosticCode: null,
   },content)
@@ -145,7 +169,7 @@ export function createModelMetricsMiddleware(operation: Operation) {
       const startedAt = new Date().toISOString()
       try {
         const result = await doGenerate()
-        const usage = result.usage as { inputTokens?: number; outputTokens?: number; totalTokens?: number }
+        const usage = normalizeUsage(result.usage)
         record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage, findReportedCost(result.providerMetadata))
         const rawRequest={source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params}
         const rawResponse=result.response?.body===undefined?{source:'sdk_result',content:result.content,usage:result.usage,finishReason:result.finishReason,providerMetadata:result.providerMetadata}:{source:'provider_response_body',body:result.response.body}
@@ -175,7 +199,7 @@ export function createModelMetricsMiddleware(operation: Operation) {
             }
             if (part.type === 'finish') {
               finished=true
-              const usage = part.totalUsage as { inputTokens?: number; outputTokens?: number; totalTokens?: number } | undefined
+              const usage = normalizeUsage(part.totalUsage)
               record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage)
               emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage,undefined,{inputText:promptText(params.prompt),outputText:null,rawRequest:diagnosticText({source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params},65536),rawResponse:diagnosticText({source:'sdk_stream_parts',parts:rawParts},65536)})
             }

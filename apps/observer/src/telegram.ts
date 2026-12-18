@@ -125,6 +125,55 @@ function dates() {
   const start=new Date(`${localDate}T00:00:00+03:00`)
   return {localDate,start,end:new Date(start.getTime()+86400000)}
 }
+function isCurrentStatusQuestion(question:string) {
+  return /(?:статус|состояни\w*)\s+(?:сервера|сервис[\p{L}]*|системы)(?:\s+(?:на\s+)?(?:текущий\s+момент|сейчас|прямо\s+сейчас))?|(?:на\s+текущий\s+момент|сейчас)\s+(?:статус|состояни\w*)\s+(?:сервера|сервис[\p{L}]*|системы)/iu.test(question)
+}
+async function currentServiceStatus() {
+  const prometheusURL=process.env.PROMETHEUS_URL??'http://prometheus:9090'
+  const serviceURL=process.env.SERVICE_HEALTH_URL??'http://api:3000/api/health'
+  const readHealth=createServiceHealthReader({serviceURL,monitoringURL:apiURL,prometheusURL,fetch})
+  const readTimeseries=createPrometheusReader({baseURL:prometheusURL,fetch})
+  const checkedAt=new Date()
+  let health:{checkedAt:string;components:Record<string,{status:string;httpStatus?:number;code?:string}>}
+  try {health=await readHealth(AbortSignal.timeout(7000)) as typeof health}
+  catch {health={checkedAt:checkedAt.toISOString(),components:{service:{status:'unavailable',code:'health_check_failed'},monitoring:{status:'unavailable',code:'health_check_failed'},prometheus:{status:'unavailable',code:'health_check_failed'}}}}
+  const from=new Date(Date.now()-5*60_000).toISOString()
+  const to=new Date().toISOString()
+  const definitions=[
+    {metric:'cpu_percent',label:'CPU',unit:'%'},
+    {metric:'memory_percent',label:'Память',unit:'%'},
+    {metric:'disk_free_percent',label:'Свободно на диске',unit:'%'},
+    {metric:'telemetry_outbox_events',label:'Ожидает отправки телеметрии',unit:''},
+    {metric:'targets_up',label:'Targets Prometheus',unit:''},
+  ] as const
+  const metrics=await Promise.all(definitions.map(async definition=>{
+    try {
+      const result=await readTimeseries({metric:definition.metric,from,to},AbortSignal.timeout(7000)) as {series?:Array<{labels?:Record<string,string>;values?:Array<{timestamp:string;value:number}>}>}
+      const samples=(result.series??[]).flatMap(series=>{
+        const latest=series.values?.at(-1)
+        if(!latest||!Number.isFinite(latest.value))return []
+        const target=series.labels?.instance
+        return [{target,value:latest.value,timestamp:latest.timestamp}]
+      })
+      if(!samples.length)return {definition,samples:[],error:'no_data'}
+      return {definition,samples,error:null}
+    } catch(error) {
+      const code=error instanceof Error&&/^[A-Za-z0-9._-]{1,80}$/u.test(error.message)?error.message:'query_failed'
+      return {definition,samples:[],error:code}
+    }
+  }))
+  const componentLabel=(name:string,label:string)=>{
+    const component=health.components[name]
+    if(!component)return `${label}: нет данных`
+    if(component.status==='ok')return `${label}: доступен${component.httpStatus?` (HTTP ${component.httpStatus})`:''}`
+    return `${label}: ${component.status==='error'?`ошибка HTTP ${component.httpStatus??'?'}`:`недоступен (${component.code??'unknown'})`}`
+  }
+  const metricLines=metrics.map(({definition,samples,error})=>{
+    if(error)return `${definition.label}: ${error==='no_data'?'нет данных':`недоступно (${error})`}`
+    return `${definition.label}: ${samples.map(sample=>`${sample.target?`${sample.target} `:''}${definition.unit==='%'?`${sample.value.toFixed(1)}%`:Number.isInteger(sample.value)?sample.value:sample.value.toFixed(2)} (точка ${new Date(sample.timestamp).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'})} МСК)`).join('; ')}`
+  })
+  return `Состояние сервиса · ${new Date().toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК\n${componentLabel('service','API приложения')}\n${componentLabel('monitoring','Monitoring API')}\n${componentLabel('prometheus','Prometheus')}\n\nМетрики Prometheus за последние 5 минут (указано время последней доступной точки):\n${metricLines.join('\n')}`
+}
 async function report(store:Store,from:Date,to:Date) {
   let rows:Array<{source:string;calls:number;errors:number;assistantDiagnostics:number;inputTokens:number;outputTokens:number;costRub:number;unknownCosts:number;averageDurationMs:number}>
   let expensive:Array<{model:string;costRub:number|null}>
@@ -145,7 +194,9 @@ async function report(store:Store,from:Date,to:Date) {
   }
   const all=rows.reduce((a,r)=>({calls:a.calls+r.calls,errors:a.errors+r.errors,diagnostics:a.diagnostics+Number(r.assistantDiagnostics||0),input:a.input+(r.inputTokens||0),output:a.output+(r.outputTokens||0),cost:a.cost+(r.costRub||0),unknown:a.unknown+r.unknownCosts}),{calls:0,errors:0,diagnostics:0,input:0,output:0,cost:0,unknown:0})
   const observer=rows.find(r=>r.source==='observer')
-  return `Сводка · ${from.toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'})} МСК\nРасход: ${all.cost.toFixed(2)} ₽${observer?` (наблюдатель ${Number(observer.costRub||0).toFixed(2)} ₽)`:''}\nВызовы: ${all.calls}; ошибки провайдера: ${all.errors} (${all.calls?(100*all.errors/all.calls).toFixed(1):'0.0'}%)\nОшибки обработки помощника: ${all.diagnostics}\nТокены: вход ${all.input}; выход ${all.output}\nНеизвестная стоимость: ${all.unknown}\nИнструменты: ${toolCalls.map(row=>`${row.toolName}: ${row.calls} (ошибок ${row.errors})`).join('; ')||'вызовов нет'}\nДорогие вызовы: ${expensive.map((r)=>`${r.model} · ${Number(r.costRub).toFixed(2)} ₽`).join('; ')||'нет данных'}\nМедленные вызовы: ${slow.map((r)=>`${r.model} · ${(r.durationMs/1000).toFixed(1)} с`).join('; ')||'нет данных'}\nОбновлено: ${new Date().toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'})} МСК`
+  const periodStart=from.toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'})
+  const periodEnd=to.toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'})
+  return `Сводка · ${from.toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'})} МСК, ${periodStart}–${periodEnd}\nРасход: ${all.cost.toFixed(2)} ₽${observer?` (наблюдатель ${Number(observer.costRub||0).toFixed(2)} ₽)`:''}\nВызовы: ${all.calls}; ошибки провайдера: ${all.errors} (${all.calls?(100*all.errors/all.calls).toFixed(1):'0.0'}%)\nОшибки обработки помощника: ${all.diagnostics}\nТокены: вход ${all.input}; выход ${all.output}\nНеизвестная стоимость: ${all.unknown}\nИнструменты: ${toolCalls.map(row=>`${row.toolName}: ${row.calls} (ошибок ${row.errors})`).join('; ')||'вызовов нет'}\nДорогие вызовы: ${expensive.map((r)=>`${r.model} · ${Number(r.costRub).toFixed(2)} ₽`).join('; ')||'нет данных'}\nМедленные вызовы: ${slow.map((r)=>`${r.model} · ${(r.durationMs/1000).toFixed(1)} с`).join('; ')||'нет данных'}\nОбновлено: ${new Date().toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'})} МСК`
 }
 async function errorsReport(store:Store) {
   const to=new Date(),from=new Date(to.getTime()-86400000)
@@ -221,6 +272,7 @@ async function answerQuestion(question:string,context:string,store:Store,memory:
     if(task)memory.saveTaskState(taskId,conversationId,task.version,{...task.state,openQuestions:['точный период: начало и конец'],phase:'awaiting_clarification'})
     return response
   }
+  if(isCurrentStatusQuestion(question))return saveReply(await currentServiceStatus())
   if(!llmURL||!llmKey) {
     const response=`AI-модель не настроена. Числовые данные за период:\n${context||await numericFallback()}`
     return saveReply(response)
@@ -333,11 +385,12 @@ async function answerQuestion(question:string,context:string,store:Store,memory:
     })
     return saveReply(result.text)
   } catch(error) {
-    const facts=await numericFallback()
-    const reason=error instanceof ObserverModelError&&error.code==='provider_context_length_exceeded'
+    const code=error instanceof ObserverModelError?error.code:error instanceof Error&&/^[A-Za-z0-9._-]{1,80}$/u.test(error.message)?error.message:'diagnostic_failed'
+    const response=code==='provider_context_length_exceeded'
       ? 'Провайдер отклонил запрос из-за ограничения контекста. Сузьте период или задайте более короткий вопрос. Состояние задачи и подтверждений сохранено.'
-      : 'Не удалось завершить AI-диагностику.'
-    const response=`${reason} Числовые данные за период:\n${facts}`
+      : /^provider_http_5\d{2}$/u.test(code)
+        ? `Провайдер DeepSeek временно недоступен (${code}). Подтверждённая диагностика не получена; повторите запрос позже.`
+        : `Не удалось завершить диагностику (${code}). Подтверждённые данные не получены; попробуйте повторить запрос или сузить его.`
     return saveReply(response)
   }
 }
@@ -361,15 +414,13 @@ async function handle(update:Update,store:Store,memory:Memory,repository:Control
     if(text==='/start'||text==='/help') return send(message.chat.id,`${OBSERVER_CAPABILITIES}\n\nКоманды: /status, /report, /errors, /trace <traceId>, /settings.`)
     if(text==='/settings') {const s=await settings(store);return send(message.chat.id,s.text,s.keyboard)}
     if(text==='/status') {
-      let apiHealthy=false
-      try {apiHealthy=(await fetch(`${apiURL}/health`,{signal:AbortSignal.timeout(3000)})).ok}catch{}
       const state=await settings(store)
       const current={budgetRub:Number(store.getSetting('budgetRub')?.value??'500'),consecutiveFailures:Number(store.getSetting('consecutiveFailures')?.value??'3'),errorRatePercent:Number(store.getSetting('errorRatePercent')?.value??'10'),errorWindowMinutes:Number(store.getSetting('errorWindowMinutes')?.value??'5'),minimumCalls:Number(store.getSetting('minimumCalls')?.value??'20')}
-      return send(message.chat.id,`Monitoring API: ${apiHealthy?'процесс отвечает':'недоступен'}\nЗапросы к данным: ${state.source}\nБюджет: ${current.budgetRub} ₽/сутки\nПорог: ${current.consecutiveFailures} ошибок подряд или ${current.errorRatePercent}% за ${current.errorWindowMinutes} мин при ${current.minimumCalls}+ вызовах.`)
+      return send(message.chat.id,`${await currentServiceStatus()}\n\nИсточник настроек: ${state.source}\nБюджет: ${current.budgetRub} ₽/сутки\nПорог: ${current.consecutiveFailures} ошибок подряд или ${current.errorRatePercent}% за ${current.errorWindowMinutes} мин при ${current.minimumCalls}+ вызовах.`)
     }
     if(text==='/report') {
       const {start}=dates()
-      const period={from:new Date(start.getTime()-86400000).toISOString(),to:start.toISOString()}
+      const period={from:start.toISOString(),to:new Date().toISOString()}
       const summary=await report(store,new Date(period.from),new Date(period.to))
       await send(message.chat.id,summary)
       rememberReportContext(memory,message.chat.id,summary,period)
