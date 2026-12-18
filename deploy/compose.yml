@@ -170,7 +170,9 @@ services:
   alloy:
     image: grafana/alloy:v1.22.1
     restart: always
-    user: "0:0"
+    # The Alloy image owns /var/lib/alloy/data as UID/GID 473 (mode 770).
+    # Keep root UID for reading root-owned journal files, but join the data group.
+    user: "0:473"
     command: ["run", "--server.http.listen-addr=0.0.0.0:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
     read_only: true
     cap_drop: [ALL]
