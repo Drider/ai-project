@@ -10,6 +10,10 @@ fi
 root=/opt/gde
 stage="$root/deploy-staging/$release_sha"
 systemctl_bin="$(command -v systemctl)"
+if ! sudo -n -l "$systemctl_bin" restart gde-monitoring-control.service >/dev/null 2>&1; then
+  printf 'Deployment user cannot restart gde-monitoring-control.service. Run the VPS bootstrap first.\n' >&2
+  exit 1
+fi
 backup=""
 mkdir -p "$root/control-state/releases" "$root/monitoring-managed" "$root/control-state"
 chmod 0700 "$root/control-state" "$root/control-state/releases"
