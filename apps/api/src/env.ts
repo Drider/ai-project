@@ -11,6 +11,9 @@ export interface AppEnv {
   photoStorageWarningBytes: number
   assistantEnabled: boolean
   assistantModel: string
+  economyModel: string | null
+  aiUserRequestLimit: number
+  aiDailyBudgetRub: number
   embeddingModel: string | null
   embeddingBaseURL: string
   embeddingApiKey: string
@@ -30,6 +33,14 @@ function positiveInteger(source: NodeJS.ProcessEnv, name: string, fallback: numb
   return parsed
 }
 
+function nonNegativeInteger(source: NodeJS.ProcessEnv, name: string, fallback: number, maximum: number): number {
+  const value = source[name]
+  if (value === undefined || value === '') return fallback
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > maximum) throw new Error(`Некорректная переменная ${name}.`)
+  return parsed
+}
+
 export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
   const llmBaseURL = required(source, 'LLM_BASE_URL')
   try {
@@ -43,7 +54,7 @@ export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
   if (!/^[A-Za-z0-9._~+\/-]+=*$/u.test(appAccessToken)) {
     throw new Error('Переменная APP_ACCESS_TOKEN должна быть допустимым Bearer-токеном.')
   }
-  for (const name of ['LLM_BASE_URL', 'LLM_API_KEY', 'LLM_VISION_MODEL', 'LLM_TEXT_MODEL', 'LLM_ASSISTANT_MODEL', 'LLM_EMBEDDING_MODEL', 'LLM_EMBEDDING_BASE_URL', 'LLM_EMBEDDING_API_KEY']) {
+  for (const name of ['LLM_BASE_URL', 'LLM_API_KEY', 'LLM_VISION_MODEL', 'LLM_TEXT_MODEL', 'LLM_ASSISTANT_MODEL', 'LLM_ECONOMY_MODEL', 'LLM_EMBEDDING_MODEL', 'LLM_EMBEDDING_BASE_URL', 'LLM_EMBEDDING_API_KEY']) {
     if (source[name]?.includes('\n') || source[name]?.includes('\r')) throw new Error(`Переменная ${name} не должна содержать переносы строк.`)
   }
 
@@ -56,6 +67,8 @@ export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
   if (enabledRaw !== 'true' && enabledRaw !== 'false') throw new Error('Некорректная переменная ASSISTANT_ENABLED.')
   const assistantEnabled = enabledRaw === 'true'
   const embeddingModel = source.LLM_EMBEDDING_MODEL?.trim() || null
+  const economySetting = source.LLM_ECONOMY_MODEL?.trim()
+  const economyModel = economySetting?.toLowerCase() === 'off' ? null : economySetting || 'mistralai/mistral-nemo'
   if (assistantEnabled && !embeddingModel) throw new Error('Не задана переменная LLM_EMBEDDING_MODEL.')
   const embeddingBaseURL = source.LLM_EMBEDDING_BASE_URL?.trim() || llmBaseURL
   try {
@@ -77,6 +90,9 @@ export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     photoStorageWarningBytes: positiveInteger(source, 'PHOTO_STORAGE_WARNING_BYTES', 8_589_934_592),
     assistantEnabled,
     assistantModel: source.LLM_ASSISTANT_MODEL?.trim() || required(source, 'LLM_TEXT_MODEL'),
+    economyModel,
+    aiUserRequestLimit: positiveInteger(source, 'AI_USER_REQUEST_LIMIT', 1400),
+    aiDailyBudgetRub: nonNegativeInteger(source, 'AI_DAILY_BUDGET_RUB', 100, 1_000_000),
     embeddingModel,
     embeddingBaseURL,
     embeddingApiKey: source.LLM_EMBEDDING_API_KEY?.trim() || required(source, 'LLM_API_KEY'),

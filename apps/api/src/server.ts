@@ -21,11 +21,16 @@ import { createInventorySearch } from './rag/search.ts'
 import { createIndexer } from './rag/indexer.ts'
 import { createTelemetryOutbox } from './telemetry/outbox.ts'
 import { configureTelemetrySink } from './telemetry/metrics.ts'
+import { createAiAdmission } from './llm/admission.ts'
 
 const env = readEnv()
 await mkdir(env.dataDir, { recursive: true })
 
 const db = openDatabase(join(env.dataDir, 'inventory.sqlite'))
+const admission = createAiAdmission(db, {
+  userRequestLimit: env.aiUserRequestLimit,
+  dailyBudgetMicroRub: env.aiDailyBudgetRub * 1_000_000,
+})
 const telemetry = createTelemetryOutbox(join(env.dataDir, 'telemetry-outbox.sqlite'))
 configureTelemetrySink((event) => telemetry.enqueue(event as {eventId:string}))
 let flushing=false
@@ -56,13 +61,14 @@ const models = createModels({
   visionModel: env.llmVisionModel,
   textModel: env.llmTextModel,
   assistantModel: env.assistantModel,
-})
+  economyModel: env.economyModel,
+}, admission)
 let assistantWorker: ReturnType<typeof createAssistantWorker> | null = null
 let assistantDependencies = { enabled: false as boolean, repository, actions: createActionService({ db, inventory, repository, clock: { now: () => new Date().toISOString() } }) }
 
 if (env.assistantEnabled && env.embeddingModel) {
   index.startGeneration(env.embeddingModel)
-  const embeddings = createEmbeddingClient({ baseURL: env.embeddingBaseURL, apiKey: env.embeddingApiKey, modelId: env.embeddingModel })
+  const embeddings = createEmbeddingClient({ baseURL: env.embeddingBaseURL, apiKey: env.embeddingApiKey, modelId: env.embeddingModel, admission })
   const search = createInventorySearch({ db, index, embeddings, queries })
   const actions = assistantDependencies.actions
   const tools = createToolRegistry({ queries, search, actions, repository })
@@ -80,7 +86,8 @@ const app = createApp({
   corsOrigins: env.corsOrigins,
   gitSha: env.gitSha,
   photoWarningBytes: env.photoStorageWarningBytes,
-  assistant: assistantDependencies,
+  assistant: { ...assistantDependencies, admission },
+  admission,
 })
 
 assistantWorker?.start()

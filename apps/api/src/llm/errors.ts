@@ -1,8 +1,15 @@
 export class LlmError extends Error {
-  readonly kind: 'timeout' | 'failed'
+  readonly kind: 'timeout' | 'failed' | 'busy' | 'budget' | 'unavailable'
 
-  constructor(kind: 'timeout' | 'failed', cause: unknown) {
-    super(kind === 'timeout' ? 'Модель не ответила вовремя.' : 'Не удалось получить ответ модели.', { cause })
+  constructor(kind: LlmError['kind'], cause: unknown) {
+    const messages = {
+      timeout: 'Модель не ответила вовремя.',
+      failed: 'Не удалось получить ответ модели.',
+      busy: 'Сейчас много запросов. Попробуйте через несколько секунд.',
+      budget: 'Дневной бюджет AI исчерпан. Попробуйте после 00:00 по Москве.',
+      unavailable: 'AI-сервис временно недоступен. Попробуйте позже.',
+    }
+    super(messages[kind], { cause })
     this.name = 'LlmError'
     this.kind = kind
   }

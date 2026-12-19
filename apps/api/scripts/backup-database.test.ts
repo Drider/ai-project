@@ -20,6 +20,6 @@ describe('SQLite online backup CLI', () => {
     db.prepare('INSERT INTO assistant_turns (id, conversation_id, client_request_id, request_hash, input_json, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003', 'hash', '{}', 'completed', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
     db.close()
     const summary = await createDatabaseBackup(sourcePath, join(directory, 'backups'))
-    expect(summary).toMatchObject({ integrity: 'ok', userVersion: 2, places: 1, items: 1, conversations: 1 })
+    expect(summary).toMatchObject({ integrity: 'ok', userVersion: 3, places: 1, items: 1, conversations: 1 })
   })
 })

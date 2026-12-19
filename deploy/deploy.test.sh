@@ -166,6 +166,9 @@ for expected in \
   "TELEGRAM_OWNER_ID='159769594'" \
   "TELEGRAM_CHAT_ID='159769594'" \
   "LLM_ASSISTANT_MODEL='test-assistant'" \
+  "LLM_ECONOMY_MODEL='mistralai/mistral-nemo'" \
+  "AI_USER_REQUEST_LIMIT='1400'" \
+  "AI_DAILY_BUDGET_RUB='100'" \
   "OBSERVER_MODEL='deepseek/deepseek-v4.1-flash-1214'" \
   "OBSERVER_CONTEXT_TOKENS='65536'" \
   "OBSERVER_OUTPUT_TOKENS='4096'" \

@@ -86,6 +86,24 @@ describe('assistant repository', () => {
     expect(repository.enqueueMessage(conversation.id, message('Следующий запрос')).kind).toBe('accepted')
   })
 
+  it('caps the pending queue and completes expired accepted turns with a notice', async () => {
+    const [repository] = await openSharedRepositories()
+    const turns: Array<{ id: string; conversationId: string }> = []
+    for (let index = 0; index < 12; index++) {
+      const conversation = repository.createConversation()
+      const accepted = repository.enqueueMessage(conversation.id, message(`Запрос ${index}`))
+      if (accepted.kind !== 'accepted') throw new Error('test_setup_failed')
+      turns.push(accepted.turn)
+    }
+    const overflowConversation = repository.createConversation()
+    expect(repository.enqueueMessage(overflowConversation.id, message('Переполнение'))).toMatchObject({ kind: 'blocked', code: 'queue_full' })
+
+    clockTime = '2030-01-01T00:00:21.000Z'
+    expect(repository.expireQueuedTurns()).toBe(12)
+    for (const turn of turns) expect(repository.getTurn(turn.id)).toMatchObject({ status: 'failed', error: { code: 'queue_timeout' } })
+    expect(repository.getConversation(turns[0]!.conversationId, { limit: 10 })?.events.some(({ part }) => part.type === 'notice' && part.code === 'queue_timeout')).toBe(true)
+  })
+
   it('expires a pending action before blocking new input and completes its original turn', async () => {
     const [repository] = await openSharedRepositories()
     const conversation = repository.createConversation()

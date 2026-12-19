@@ -4,11 +4,16 @@ import { z } from 'zod'
 import { decideActionInput, pageQuery, sendMessageInput } from '@gde/contracts'
 import type { ActionService } from '../assistant/actions.ts'
 import type { AssistantRepository } from '../assistant/repository.ts'
+import type { createAiAdmission } from '../llm/admission.ts'
+import { recordAiRequest } from '../telemetry/metrics.ts'
+
+type AiAdmission = ReturnType<typeof createAiAdmission>
 
 export interface AssistantRouteDeps {
   enabled: boolean
   repository?: AssistantRepository
   actions?: ActionService
+  admission?: AiAdmission
 }
 
 const disabled = { error: 'assistant_disabled' as const, message: 'AI-помощник сейчас отключён.' }
@@ -55,13 +60,26 @@ export function createAssistantRoutes(deps: AssistantRouteDeps = { enabled: fals
   api.post('/assistant/conversations/:id/messages', zValidator('json', sendMessageInput, (result, c) => {
     if (!result.success) return c.json(invalid, 400)
   }), (c) => {
+    const requestStarted = performance.now()
     const id = parseId(c.req.param('id'))
     if (!id) return c.json(notFound, 404)
     try {
-      const result = deps.repository!.enqueueMessage(id, c.req.valid('json'))
+      const result = deps.repository!.enqueueMessage(id, c.req.valid('json'), deps.admission
+        ? () => deps.admission!.consumeRequest('owner')
+        : undefined)
+      recordAiRequest('assistant', result.kind === 'accepted' ? 'success' : result.kind === 'replayed' ? 'replayed' : 'rejected', (performance.now() - requestStarted) / 1000)
       if (result.kind === 'accepted') return c.json(result.turn, 202)
       if (result.kind === 'replayed') return c.json(result.turn, 200)
       if (result.kind !== 'blocked') return c.json({ error: 'assistant_failed' as const, message: 'Не удалось принять запрос.' }, 500)
+      if (result.code === 'request_limit') {
+        const resetAt = result.resetAt
+        if (resetAt) c.header('Retry-After', String(Math.max(1, Math.ceil((Date.parse(resetAt) - Date.now()) / 1000))))
+        return c.json({ error: result.code, message: 'Лимит AI-запросов на сегодня исчерпан. Новые запросы будут доступны после 00:00 по Москве.', ...(resetAt ? { resetAt } : {}) }, 429)
+      }
+      if (result.code === 'queue_full') {
+        c.header('Retry-After', '5')
+        return c.json({ error: 'ai_busy' as const, message: 'Очередь помощника заполнена. Попробуйте через несколько секунд.' }, 503)
+      }
       return c.json({ error: result.code, message: result.code === 'pending_confirmation' ? 'Сначала подтвердите или отклоните подготовленное изменение.' : 'Сейчас запрос нельзя принять.' , ...(result.action ? { action: result.action } : {}) }, 409)
     } catch { return c.json(notFound, 404) }
   })

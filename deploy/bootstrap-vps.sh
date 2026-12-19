@@ -160,6 +160,15 @@ embedding_model = values.get("LLM_EMBEDDING_MODEL", "").strip()
 if assistant_enabled == "true" and not embedding_model:
     raise SystemExit("LLM_EMBEDDING_MODEL is required when the assistant is enabled.")
 assistant_model = values.get("LLM_ASSISTANT_MODEL", "").strip() or values["LLM_TEXT_MODEL"]
+economy_model = values.get("LLM_ECONOMY_MODEL", "").strip() or "mistralai/mistral-nemo"
+ai_user_request_limit = values.get("AI_USER_REQUEST_LIMIT", "").strip() or "1400"
+ai_daily_budget_rub = values.get("AI_DAILY_BUDGET_RUB", "").strip() or "100"
+if not re.fullmatch(r"[1-9][0-9]{0,6}", ai_user_request_limit):
+    raise SystemExit("AI_USER_REQUEST_LIMIT must be between 1 and 1000000.")
+if int(ai_user_request_limit) > 1000000:
+    raise SystemExit("AI_USER_REQUEST_LIMIT must be between 1 and 1000000.")
+if not re.fullmatch(r"0|[1-9][0-9]{0,6}", ai_daily_budget_rub) or int(ai_daily_budget_rub) > 1000000:
+    raise SystemExit("AI_DAILY_BUDGET_RUB must be between 0 and 1000000.")
 observer_model = values.get("OBSERVER_MODEL", "").strip() or "deepseek/deepseek-v4.1-flash-1214"
 if observer_model != "deepseek/deepseek-v4.1-flash-1214":
     raise SystemExit("OBSERVER_MODEL must be deepseek/deepseek-v4.1-flash-1214.")
@@ -180,7 +189,7 @@ for value in (values["LLM_BASE_URL"], embedding_base_url):
     parsed = urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise SystemExit("LLM and embedding base URLs must be valid HTTP(S) URLs.")
-for value in (assistant_enabled, assistant_model, embedding_model, embedding_base_url, embedding_api_key):
+for value in (assistant_enabled, assistant_model, economy_model, ai_user_request_limit, ai_daily_budget_rub, embedding_model, embedding_base_url, embedding_api_key):
     if "\n" in value or "\r" in value:
         raise SystemExit("Deployment environment values must not contain line breaks.")
 
@@ -193,6 +202,9 @@ deployment_values = {
     **{key: values[key] for key in required},
     "ASSISTANT_ENABLED": assistant_enabled,
     "LLM_ASSISTANT_MODEL": assistant_model,
+    "LLM_ECONOMY_MODEL": economy_model,
+    "AI_USER_REQUEST_LIMIT": ai_user_request_limit,
+    "AI_DAILY_BUDGET_RUB": ai_daily_budget_rub,
     "LLM_EMBEDDING_MODEL": embedding_model,
     "LLM_EMBEDDING_BASE_URL": embedding_base_url,
     "LLM_EMBEDDING_API_KEY": embedding_api_key,

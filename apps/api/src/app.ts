@@ -12,6 +12,9 @@ import { createStorageRoutes } from './routes/storage.ts'
 import type { Store } from './store.ts'
 import { createAssistantRoutes, type AssistantRouteDeps } from './routes/assistant.ts'
 import { renderMetrics } from './telemetry/metrics.ts'
+import type { createAiAdmission } from './llm/admission.ts'
+
+type AiAdmission = ReturnType<typeof createAiAdmission>
 
 export interface AppDeps {
   store: Store
@@ -22,6 +25,7 @@ export interface AppDeps {
   gitSha: string
   photoWarningBytes: number
   assistant?: AssistantRouteDeps
+  admission?: AiAdmission
 }
 
 export function createApp(deps: AppDeps) {
@@ -37,18 +41,66 @@ export function createApp(deps: AppDeps) {
       invalidAuthenticationHeader: { message: unauthorized },
       invalidToken: { message: unauthorized },
     }))
-    .route('/', createPlaceRoutes(deps.store, deps.photos, deps.models))
+    .route('/', createPlaceRoutes(deps.store, deps.photos, deps.models, deps.admission))
     .route('/', createItemRoutes(deps.store))
     .route('/', createPhotoRoutes(deps.store, deps.photos))
     .route('/', createStorageRoutes(deps.photos, deps.photoWarningBytes))
-    .route('/', createAskRoutes(deps.store, deps.models))
+    .route('/', createAskRoutes(deps.store, deps.models, deps.admission))
     .route('/', createAssistantRoutes(deps.assistant))
 
   return new Hono()
-    .get('/metrics', (c) => c.text(renderMetrics(), 200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' }))
+    .get('/metrics', (c) => {
+      const admission = deps.admission
+      const status = admission?.status()
+      const budget = admission?.budgetStatus()
+      const attempts = admission?.dailyAttempts()
+      const extra = status && budget && attempts ? [
+        '# HELP gde_ai_budget_spent_rub Daily model cost charged or reserved in rubles.',
+        '# TYPE gde_ai_budget_spent_rub gauge',
+        `gde_ai_budget_spent_rub ${(budget.spentMicroRub / 1_000_000).toFixed(6)}`,
+        '# HELP gde_ai_budget_remaining_rub Daily model budget remaining in rubles.',
+        '# TYPE gde_ai_budget_remaining_rub gauge',
+        `gde_ai_budget_remaining_rub ${(budget.remainingMicroRub / 1_000_000).toFixed(6)}`,
+        '# HELP gde_ai_model_active Active provider attempts.',
+        '# TYPE gde_ai_model_active gauge',
+        `gde_ai_model_active ${status.active}`,
+        '# HELP gde_ai_model_queued Provider attempts waiting for a slot.',
+        '# TYPE gde_ai_model_queued gauge',
+        `gde_ai_model_queued ${status.pending}`,
+        '# HELP gde_ai_cache_hits_total Reused model results and coalesced cache misses.',
+        '# TYPE gde_ai_cache_hits_total counter',
+        `gde_ai_cache_hits_total ${status.cacheHits}`,
+        '# HELP gde_ai_cache_misses_total Cache loads that called a model.',
+        '# TYPE gde_ai_cache_misses_total counter',
+        `gde_ai_cache_misses_total ${status.cacheMisses}`,
+        '# HELP gde_ai_model_attempts_today Provider attempts by outcome and tariff quality for the current Moscow day.',
+        '# TYPE gde_ai_model_attempts_today gauge',
+        ...attempts.map((row) => {
+          const model = row.model.replace(/[^a-zA-Z0-9._/-]/gu, '_')
+          return `gde_ai_model_attempts_today{model="${model}",operation="${row.operation}",outcome="${row.outcome}",cost_quality="${row.costQuality}"} ${row.attempts}`
+        }),
+        '# HELP gde_ai_model_tokens_today_total Provider tokens recorded for the current Moscow day.',
+        '# TYPE gde_ai_model_tokens_today_total gauge',
+        ...attempts.flatMap((row) => {
+          const model = row.model.replace(/[^a-zA-Z0-9._/-]/gu, '_')
+          return [
+            `gde_ai_model_tokens_today_total{model="${model}",operation="${row.operation}",outcome="${row.outcome}",cost_quality="${row.costQuality}",direction="input"} ${row.inputTokens}`,
+            `gde_ai_model_tokens_today_total{model="${model}",operation="${row.operation}",outcome="${row.outcome}",cost_quality="${row.costQuality}",direction="output"} ${row.outputTokens}`,
+          ]
+        }),
+        '# HELP gde_ai_cost_today_rub Cost reported by Polza or estimated from provider token usage.',
+        '# TYPE gde_ai_cost_today_rub gauge',
+        ...attempts.map((row) => {
+          const model = row.model.replace(/[^a-zA-Z0-9._/-]/gu, '_')
+          return `gde_ai_cost_today_rub{model="${model}",operation="${row.operation}",outcome="${row.outcome}",quality="${row.costQuality}"} ${(row.amountMicroRub / 1_000_000).toFixed(6)}`
+        }),
+      ].join('\n') : ''
+      return c.text(`${renderMetrics()}${extra ? `${extra}\n` : ''}`, 200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' })
+    })
     .use('/api/*', cors({
       origin: deps.corsOrigins,
       allowHeaders: ['Authorization', 'Content-Type'],
+      exposeHeaders: ['Retry-After'],
       allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     }))
     .route('/api', api)

@@ -1,5 +1,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
+import type { createAiAdmission } from '../llm/admission.ts'
+import { estimateCostRub, estimateTextTokens } from '../llm/pricing.ts'
 
 type Operation = 'assistant' | 'ask' | 'recognize' | 'embedding'
 type Outcome = 'success' | 'error'
@@ -7,6 +9,8 @@ type DiagnosticPhase = 'model_call' | 'reply_validation' | 'model_response' | 't
 
 const buckets = [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60]
 const calls = new Map<string, number>()
+const aiRequests = new Map<string, number>()
+const aiRequestDurations = new Map<string, { count: number; sum: number; buckets: number[] }>()
 const durations = new Map<string, { count: number; sum: number; buckets: number[] }>()
 const tokens = new Map<string, number>()
 const costs = new Map<string, number>()
@@ -51,6 +55,17 @@ function record(model: string, operation: Operation, outcome: Outcome, durationS
   if (usage?.outputTokens !== undefined) tokens.set(key(model, operation, 'output'), (tokens.get(key(model, operation, 'output')) ?? 0) + usage.outputTokens)
   if (usage?.totalTokens !== undefined) tokens.set(key(model, operation, 'total'), (tokens.get(key(model, operation, 'total')) ?? 0) + usage.totalTokens)
   if (cost !== undefined) costs.set(key(model, operation), (costs.get(key(model, operation)) ?? 0) + cost)
+}
+
+export function recordAiRequest(operation: 'ask' | 'recognize' | 'assistant', outcome: 'success' | 'error' | 'rejected' | 'replayed', durationSeconds: number): void {
+  const labels = key(operation, outcome)
+  aiRequests.set(labels, (aiRequests.get(labels) ?? 0) + 1)
+  const histogram = aiRequestDurations.get(labels) ?? { count: 0, sum: 0, buckets: buckets.map(() => 0) }
+  const duration = Math.max(0, durationSeconds)
+  histogram.count++
+  histogram.sum += duration
+  buckets.forEach((bucket, index) => { if (duration <= bucket) histogram.buckets[index]!++ })
+  aiRequestDurations.set(labels, histogram)
 }
 
 function tokenCount(value: unknown): number | undefined {
@@ -161,14 +176,68 @@ function emitModelEvent(model: string, operation: Operation, status: Outcome, st
   },content)
 }
 
-export function createModelMetricsMiddleware(operation: Operation) {
+type AiAdmission = ReturnType<typeof createAiAdmission>
+
+function promptEstimate(value: unknown): { text: string; images: number } {
+  const strings: string[] = []
+  let images = 0
+  const visit = (item: unknown) => {
+    if (typeof item === 'string') { strings.push(item); return }
+    if (!item || typeof item !== 'object') return
+    if (Array.isArray(item)) { item.forEach(visit); return }
+    const record = item as Record<string, unknown>
+    if (record.type === 'file' || record.type === 'image') { images++; return }
+    for (const [name, child] of Object.entries(record)) if (name !== 'data' && name !== 'url') visit(child)
+  }
+  visit(value)
+  return { text: strings.join('\n'), images }
+}
+
+function boundedCall(input: {
+  doCall: () => Promise<any>
+  params: Record<string, any>
+  modelId: string
+  operation: Operation
+  admission?: AiAdmission
+}): Promise<any> {
+  if (!input.admission) return input.doCall()
+  const originalSignal = input.params.abortSignal as AbortSignal | undefined
+  const estimate = promptEstimate(input.params.prompt)
+  const inputTokens = estimateTextTokens(estimate.text) + estimate.images * 16_000
+  const outputLimit = input.params.maxOutputTokens ?? (input.operation === 'ask' && input.modelId === 'mistralai/mistral-nemo' ? 1024 : 4096)
+  input.params.maxOutputTokens = Math.min(outputLimit, 4096)
+  const maxCost = estimateCostRub(input.modelId, inputTokens, input.params.maxOutputTokens)
+  if (maxCost === undefined) return Promise.reject(new Error(`Unknown Polza.ai tariff for model ${input.modelId}`))
+  return input.admission.execute({
+    operation: input.operation,
+    modelId: input.modelId,
+    estimatedCostMicroRub: Math.max(1, Math.ceil(maxCost * 1_000_000)),
+    signal: originalSignal,
+    timeoutMs: input.operation === 'recognize' ? 20_000 : input.operation === 'ask' ? 8_000 : 10_000,
+    maxRetries: 1,
+    estimateCost: (result) => {
+      const usage = result && typeof result === 'object' && 'usage' in result ? (result as { usage?: unknown }).usage : undefined
+      if (!usage || typeof usage !== 'object') return undefined
+      const tokens = usage as { inputTokens?: { total?: number }; outputTokens?: { total?: number } }
+      if (typeof tokens.inputTokens?.total !== 'number' || typeof tokens.outputTokens?.total !== 'number') return undefined
+      return estimateCostRub(input.modelId, tokens.inputTokens.total, tokens.outputTokens.total)
+    },
+    run: async (signal) => {
+      input.params.abortSignal = signal
+      try { return await input.doCall() }
+      finally { input.params.abortSignal = originalSignal }
+    },
+  })
+}
+
+export function createModelMetricsMiddleware(operation: Operation, admission?: AiAdmission) {
   return {
     specificationVersion: 'v4' as const,
     async wrapGenerate({ doGenerate, model, params }: any) {
       const started = performance.now()
       const startedAt = new Date().toISOString()
       try {
-        const result = await doGenerate()
+        const result = await boundedCall({ doCall: doGenerate, params, modelId: model.modelId, operation, admission })
         const usage = normalizeUsage(result.usage)
         record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage, findReportedCost(result.providerMetadata))
         const rawRequest={source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params}
@@ -187,7 +256,7 @@ export function createModelMetricsMiddleware(operation: Operation) {
       const started = performance.now()
       const startedAt = new Date().toISOString()
       try {
-        const result = await doStream()
+        const result = await boundedCall({ doCall: doStream, params, modelId: model.modelId, operation, admission })
         const rawParts: unknown[]=[]
         let rawPartLength=0
         let finished=false
@@ -289,6 +358,20 @@ export function renderMetrics(): string {
   for (const [encoded, value] of toolCalls) {
     const [name, outcome] = encoded.split('\u0000')
     lines.push(`gde_tool_calls_total{name="${name}",outcome="${outcome}"} ${value}`)
+  }
+  lines.push('# HELP gde_ai_requests_total User requests handled by outcome.', '# TYPE gde_ai_requests_total counter')
+  for (const [encoded, value] of aiRequests) {
+    const [operation, outcome] = encoded.split('\u0000')
+    lines.push(`gde_ai_requests_total{operation="${operation}",outcome="${outcome}"} ${value}`)
+  }
+  lines.push('# HELP gde_ai_request_duration_seconds End-to-end user AI request duration.', '# TYPE gde_ai_request_duration_seconds histogram')
+  for (const [encoded, histogram] of aiRequestDurations) {
+    const [operation, outcome] = encoded.split('\u0000')
+    const labels = `operation="${operation}",outcome="${outcome}"`
+    histogram.buckets.forEach((count, index) => lines.push(`gde_ai_request_duration_seconds_bucket{${labels},le="${buckets[index]}"} ${count}`))
+    lines.push(`gde_ai_request_duration_seconds_bucket{${labels},le="+Inf"} ${histogram.count}`)
+    lines.push(`gde_ai_request_duration_seconds_sum{${labels}} ${histogram.sum}`)
+    lines.push(`gde_ai_request_duration_seconds_count{${labels}} ${histogram.count}`)
   }
   lines.push('# HELP gde_llm_duration_seconds Model call duration.', '# TYPE gde_llm_duration_seconds histogram')
   for (const [encoded, histogram] of durations) {

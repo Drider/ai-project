@@ -76,6 +76,21 @@ describe('shared API client', () => {
     })
   })
 
+  it('показывает в клиенте текст исчерпанной квоты и недоступности модели', async () => {
+    for (const { status, ...payload } of [
+      { status: 429, error: 'request_limit', message: 'Лимит AI-запросов на сегодня исчерпан.' },
+      { status: 503, error: 'llm_unavailable', message: 'AI-поиск временно недоступен. Попробуйте позже.' },
+    ]) {
+      const client = createApiClient({
+        baseUrl: 'https://api.example.test',
+        getToken: () => token,
+        onUnauthorized: vi.fn(),
+        fetch: async () => new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } }),
+      })
+      await expect(client.ask('Где вещь?')).rejects.toMatchObject({ code: payload.error, message: payload.message })
+    }
+  })
+
   it('отличает обрыв сети', async () => {
     const client = createApiClient({
       baseUrl: 'https://api.example.test',

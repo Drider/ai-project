@@ -22,14 +22,15 @@ export interface ContextHistory {
 }
 export type EnqueueResult =
   | { kind: 'accepted' | 'replayed'; turn: TurnView }
-  | { kind: 'blocked'; code: 'conversation_busy' | 'pending_confirmation' | 'idempotency_conflict'; action?: ActionView }
+  | { kind: 'blocked'; code: 'conversation_busy' | 'pending_confirmation' | 'idempotency_conflict' | 'request_limit' | 'queue_full'; action?: ActionView; resetAt?: string }
 export interface AssistantRepository {
   createConversation(): ConversationSummary
   listConversations(page?: { cursor?: string; limit?: number }): Page<ConversationSummary>
   getConversation(id: string, page?: { cursor?: string; limit?: number; afterSequence?: number }): ConversationPage | null
   getContext(conversationId: string, turnId: string, maxTurns: number): ContextHistory
-  enqueueMessage(id: string, input: SendMessageInput): EnqueueResult
+  enqueueMessage(id: string, input: SendMessageInput, beforeAccept?: () => { allowed: boolean; resetAt: string }): EnqueueResult
   getTurn(id: string): TurnView | null
+  expireQueuedTurns(): number
   claimTurn(): TurnView | null
   appendEvents(turnId: string, parts: AssistantEventPart[]): void
   finishTurn(id: string, status: TurnView['status'], error?: Record<string, unknown>): void
@@ -51,6 +52,8 @@ interface Cursor {
 
 const DEFAULT_PAGE_SIZE = 50
 const MAX_PAGE_SIZE = 100
+const MAX_QUEUED_TURNS = 12
+const MAX_QUEUE_WAIT_MS = 20_000
 
 function parseJson<T>(value: string): T {
   return JSON.parse(value) as T
@@ -175,6 +178,24 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
     db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(now, action.conversation_id)
   }
 
+  function expireQueuedTurns(): number {
+    const now = clock.now()
+    const cutoff = new Date(Date.parse(now) - MAX_QUEUE_WAIT_MS).toISOString()
+    const run = db.transaction(() => {
+      const expired = db.prepare("SELECT id, conversation_id FROM assistant_turns WHERE status='queued' AND created_at<=? ORDER BY created_at, id")
+        .all(cutoff) as { id: string; conversation_id: string }[]
+      for (const row of expired) {
+        const changed = db.prepare("UPDATE assistant_turns SET status='failed', activity=NULL, error_json=?, updated_at=? WHERE id=? AND status='queued'")
+          .run(stableJson({ code: 'queue_timeout' }), now, row.id).changes
+        if (!changed) continue
+        appendEvent(row.conversation_id, row.id, { type: 'notice', code: 'queue_timeout', text: 'Помощник долго ждал свободного места в очереди. Отправьте сообщение ещё раз.' })
+        db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(now, row.conversation_id)
+      }
+      return expired.length
+    }).immediate()
+    return run
+  }
+
   return {
     createConversation() {
       const id = randomUUID()
@@ -275,7 +296,7 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         currentAction: action ? toAction(action) : null,
       }
     },
-    enqueueMessage(id, input) {
+    enqueueMessage(id, input, beforeAccept) {
       const run = db.transaction((): EnqueueResult => {
         const conversation = db.prepare('SELECT id, title FROM assistant_conversations WHERE id=?').get(id) as { id: string; title: string } | undefined
         if (!conversation) throw new Error('conversation_not_found')
@@ -292,6 +313,10 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         else if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
         const active = db.prepare("SELECT id FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)
         if (active) return { kind: 'blocked', code: 'conversation_busy' }
+        const queued = (db.prepare("SELECT COUNT(*) AS count FROM assistant_turns WHERE status='queued'").get() as { count: number }).count
+        if (queued >= MAX_QUEUED_TURNS) return { kind: 'blocked', code: 'queue_full' }
+        const admission = beforeAccept?.()
+        if (admission && !admission.allowed) return { kind: 'blocked', code: 'request_limit', resetAt: admission.resetAt }
 
         const turnId = randomUUID()
         const now = clock.now()
@@ -309,11 +334,12 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
       const row = getTurnRow(id)
       return row ? toTurn(row) : null
     },
+    expireQueuedTurns,
     claimTurn() {
       const run = db.transaction(() => {
+        const now = clock.now()
         const row = db.prepare("SELECT id FROM assistant_turns WHERE status='queued' ORDER BY created_at, id LIMIT 1").get() as { id: string } | undefined
         if (!row) return null
-        const now = clock.now()
         const changed = db.prepare("UPDATE assistant_turns SET status='running', updated_at=? WHERE id=? AND status='queued'").run(now, row.id).changes
         return changed ? toTurn(getTurnRow(row.id)!) : null
       }).immediate()

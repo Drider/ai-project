@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
+import { wrapLanguageModel } from 'ai'
 import type { Models } from './llm/models.ts'
+import { createAiAdmission } from './llm/admission.ts'
+import { openDatabase } from './db.ts'
+import { createModelMetricsMiddleware } from './telemetry/metrics.ts'
 import { createTestApp } from './testing.ts'
 
 const token = 'ai-route-test-token-123456789012345678'
@@ -186,6 +190,68 @@ describe('recognize and ask API routes', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ matches: [] })
     expect(text.doGenerateCalls).toHaveLength(0)
+  })
+
+  it('кэширует одинаковый поиск и показывает владельцу сообщение об исчерпанной квоте', async () => {
+    const db = openDatabase(':memory:')
+    const admission = createAiAdmission(db, { userRequestLimit: 2 })
+    const text = modelReturning({ matches: [{ placeId: 1, itemIds: [1], confidence: 'exact' }] })
+    app = createTestApp({ token, admission, models: createModels(modelReturning({ items: [] }), text) })
+    const place = await createPlace()
+    await addItem(place.id)
+
+    const ask = () => app.request('/api/ask', { method: 'POST', headers, body: JSON.stringify({ question: 'Где шестерня?' }) })
+    expect((await ask()).status).toBe(200)
+    expect((await ask()).status).toBe(200)
+    expect(text.doGenerateCalls).toHaveLength(1)
+    const limited = await ask()
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get('retry-after')).toBeTruthy()
+    expect(await limited.json()).toMatchObject({ error: 'request_limit', message: expect.stringContaining('00:00') })
+    expect(admission.status().cacheHits).toBe(1)
+    db.close()
+  })
+
+  it('обслуживает параллельную серию с заданной параллельностью и возвращает понятный ответ при отключённой модели', async () => {
+    const db = openDatabase(':memory:')
+    const admission = createAiAdmission(db, { maxConcurrent: 2, maxQueue: 8, queueTimeoutMs: 1_000, attemptTimeoutMs: 1_000, maxRetries: 0, reserveMicroRub: 1 })
+    let active = 0
+    let peak = 0
+    const slowModel = new MockLanguageModelV4({
+      modelId: 'deepseek/deepseek-v4.1-flash',
+      doGenerate: async () => {
+        active++
+        peak = Math.max(peak, active)
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 30))
+          return { content: [{ type: 'text', text: JSON.stringify({ matches: [] }) }], finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: { total: 40, noCache: 40, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 5, text: 5, reasoning: undefined } }, warnings: [] }
+        } finally { active-- }
+      },
+    })
+    const boundedText = wrapLanguageModel({ model: slowModel, middleware: createModelMetricsMiddleware('ask', admission) })
+    app = createTestApp({ token, admission, models: { vision: modelReturning({ items: [] }), text: boundedText } })
+    await createPlace()
+    const requests = Array.from({ length: 10 }, (_, index) => app.request('/api/ask', { method: 'POST', headers, body: JSON.stringify({ question: `Найди вещь номер ${index}` }) }))
+    const responses = await Promise.all(requests)
+    expect(responses.every((response) => response.status === 200)).toBe(true)
+    expect(slowModel.doGenerateCalls).toHaveLength(10)
+    expect(peak).toBe(2)
+
+    const failedModel = new MockLanguageModelV4({
+      modelId: 'deepseek/deepseek-v4.1-flash',
+      doGenerate: async () => { const error = new Error('test provider is disabled') as Error & { statusCode: number }; error.statusCode = 503; throw error },
+    })
+    const disabledText = wrapLanguageModel({ model: failedModel, middleware: createModelMetricsMiddleware('ask', admission) })
+    app = createTestApp({ token, admission, models: { vision: modelReturning({ items: [] }), text: disabledText } })
+    await createPlace()
+    const unavailable = await app.request('/api/ask', { method: 'POST', headers, body: JSON.stringify({ question: 'Уникальный запрос при отключённой модели' }) })
+    expect(unavailable.status).toBe(502)
+    expect(await unavailable.json()).toMatchObject({ error: 'llm_failed', message: expect.stringContaining('Попробуйте ещё раз') })
+    await app.request('/api/ask', { method: 'POST', headers, body: JSON.stringify({ question: 'Запрос при отключённой модели два' }) })
+    const circuitOpen = await app.request('/api/ask', { method: 'POST', headers, body: JSON.stringify({ question: 'Запрос при отключённой модели три' }) })
+    expect(circuitOpen.status).toBe(503)
+    expect(await circuitOpen.json()).toMatchObject({ error: 'llm_unavailable', message: expect.stringContaining('временно недоступен') })
+    db.close()
   })
 
   it('отклоняет пустой вопрос', async () => {

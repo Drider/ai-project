@@ -107,4 +107,15 @@ describe('API access and inventory', () => {
     })
     expect(response.headers.get('access-control-allow-origin')).toBe('https://localhost')
   })
+
+  it('показывает счётчики запросов, бюджет, очередь и кэш в Prometheus', async () => {
+    await app.request('/api/ask', { method: 'POST', headers, body: JSON.stringify({ question: 'Где шестерня?' }) })
+    const response = await app.request('/metrics')
+    const metrics = await response.text()
+    expect(response.headers.get('content-type')).toContain('text/plain')
+    expect(metrics).toContain('gde_ai_requests_total{operation="ask",outcome="success"} 1')
+    expect(metrics).toContain('gde_ai_budget_remaining_rub')
+    expect(metrics).toContain('gde_ai_model_active')
+    expect(metrics).toContain('gde_ai_cache_hits_total')
+  })
 })

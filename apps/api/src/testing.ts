@@ -7,11 +7,13 @@ import { openDatabase } from './db.ts'
 import { createModels } from './llm/models.ts'
 import { createPhotoStorage } from './photos.ts'
 import { createStore } from './store.ts'
+import { createAiAdmission } from './llm/admission.ts'
 
 const testToken = 'gde-test-token-123456789012345678901234'
 
 export function createTestApp(overrides: Partial<AppDeps> = {}) {
   const db = openDatabase(':memory:')
+  const admission = overrides.admission ?? createAiAdmission(db)
   const store = overrides.store ?? createStore(db)
   const photos = overrides.photos ?? createPhotoStorage(join(tmpdir(), `gde-api-test-${randomUUID()}`))
   const models = overrides.models ?? createModels({
@@ -29,7 +31,8 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
     corsOrigins: ['https://localhost'],
     gitSha: 'test-sha',
     photoWarningBytes: 8_589_934_592,
-    assistant: { enabled: false },
+    admission,
+    assistant: { enabled: false, ...(overrides.assistant ?? {}), admission: overrides.assistant?.admission ?? admission },
     ...overrides,
   })
 }

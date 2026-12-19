@@ -4,6 +4,7 @@ import type { AssistantRepository } from './repository.ts'
 import { buildModelContext } from './context.ts'
 import type { ToolContext, ToolRegistry } from './tools.ts'
 import { recordAssistantFailure, recordToolMetrics, withTelemetryTrace } from '../telemetry/metrics.ts'
+import { toLlmError } from '../llm/errors.ts'
 
 const MAX_TOOL_CALLS = 8
 const TURN_BUDGET_MS = 120_000
@@ -18,6 +19,9 @@ function safeNotice(error: string): { code: string; text: string } {
   switch (error) {
     case 'turn_limit': return { code: 'turn_limit', text: 'Не удалось безопасно завершить запрос: превышен лимит операций. Уточните запрос и попробуйте ещё раз.' }
     case 'turn_timeout': return { code: 'turn_timeout', text: 'Обработка заняла слишком много времени. Попробуйте ещё раз.' }
+    case 'ai_budget_exhausted': return { code: 'ai_budget_exhausted', text: 'Дневной бюджет AI исчерпан. Попробуйте после 00:00 по Москве.' }
+    case 'ai_busy': return { code: 'ai_busy', text: 'Сейчас много запросов. Попробуйте через несколько секунд.' }
+    case 'llm_unavailable': return { code: 'llm_unavailable', text: 'AI-помощник временно недоступен. Попробуйте позже.' }
     case 'invalid_reply': return { code: 'invalid_reply', text: 'Не удалось проверить ответ помощника. Уточните запрос и попробуйте ещё раз.' }
     case 'tool_error': return { code: 'tool_error', text: 'Одна из операций завершилась ошибкой. Я не могу подтвердить итоговый ответ; проверьте данные и повторите запрос.' }
     default: return { code: 'assistant_failed', text: 'Не удалось обработать запрос. Попробуйте ещё раз.' }
@@ -162,9 +166,15 @@ export function createAssistantRunner(options: {
           try {
             const deadline = new Promise<never>((_resolve, reject) => { modelTimer = setTimeout(() => reject(new Error('turn_timeout')), remaining) })
             step = await Promise.race([withTelemetryTrace(turnId, () => model.next(history, tools.definitions(), request.signal)), deadline])
-          } catch {
+          } catch (error) {
             if (clock.monotonic() - started >= TURN_BUDGET_MS) { fail('turn_timeout', 'turn_budget'); return }
-            fail('assistant_failed', 'model_call', 'provider_error')
+            const llmError = toLlmError(error)
+            const failureCode = llmError.kind === 'timeout' ? 'turn_timeout'
+              : llmError.kind === 'budget' ? 'ai_budget_exhausted'
+                : llmError.kind === 'busy' ? 'ai_busy'
+                  : llmError.kind === 'unavailable' ? 'llm_unavailable'
+                    : 'assistant_failed'
+            fail(failureCode, 'model_call', llmError.kind)
             return
           } finally {
             if (modelTimer !== undefined) clearTimeout(modelTimer)

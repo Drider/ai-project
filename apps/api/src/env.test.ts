@@ -21,6 +21,9 @@ describe('readEnv', () => {
     const env = readEnv(validEnv)
     expect(env.appAccessToken).toBe(validEnv.APP_ACCESS_TOKEN)
     expect(env.photoStorageWarningBytes).toBe(8_589_934_592)
+    expect(env.economyModel).toBe('mistralai/mistral-nemo')
+    expect(env.aiUserRequestLimit).toBe(1400)
+    expect(env.aiDailyBudgetRub).toBe(100)
   })
 
   it('disables assistant by default and requires embeddings config when enabled', () => {
@@ -36,6 +39,10 @@ describe('readEnv', () => {
   it('rejects invalid assistant flags and embedding URLs', () => {
     expect(() => readEnv({ ...validEnv, ASSISTANT_ENABLED: 'yes' })).toThrow(/ASSISTANT_ENABLED/)
     expect(() => readEnv({ ...validEnv, LLM_EMBEDDING_BASE_URL: 'not-a-url' })).toThrow(/LLM_EMBEDDING_BASE_URL/)
+    expect(readEnv({ ...validEnv, LLM_ECONOMY_MODEL: 'off' }).economyModel).toBeNull()
+    expect(readEnv({ ...validEnv, AI_DAILY_BUDGET_RUB: '0' }).aiDailyBudgetRub).toBe(0)
+    expect(() => readEnv({ ...validEnv, AI_USER_REQUEST_LIMIT: '0' })).toThrow(/AI_USER_REQUEST_LIMIT/)
+    expect(() => readEnv({ ...validEnv, AI_DAILY_BUDGET_RUB: '-1' })).toThrow(/AI_DAILY_BUDGET_RUB/)
   })
 
   it('rejects non-HTTP model URLs and line breaks in assistant credentials', () => {

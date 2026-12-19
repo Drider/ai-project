@@ -19,6 +19,7 @@ export function createAssistantWorker(options: {
   let controller: AbortController | null = null
   let loop: Promise<void> | null = null
   let ticking = false
+  let queueExpiryTimer: ReturnType<typeof setInterval> | null = null
 
   function delay(signal: AbortSignal): Promise<void> {
     return new Promise((resolve) => {
@@ -49,6 +50,9 @@ export function createAssistantWorker(options: {
       stopping = false
       options.repository.recoverInterruptedTurns()
       options.indexer.recover()
+      queueExpiryTimer = setInterval(() => {
+        try { options.repository.expireQueuedTurns() } catch { console.error('assistant_queue_expiry_failed') }
+      }, 1_000)
       controller = new AbortController()
       const signal = controller.signal
       loop = (async () => {
@@ -64,6 +68,8 @@ export function createAssistantWorker(options: {
     },
     async stop() {
       stopping = true
+      if (queueExpiryTimer) clearInterval(queueExpiryTimer)
+      queueExpiryTimer = null
       controller?.abort(new Error('worker_shutdown'))
       await loop
     },

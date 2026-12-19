@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { MockLanguageModelV4 } from 'ai/test'
 import type { Item } from '@gde/contracts'
-import { filterMatches } from './ask.ts'
+import { exactNameCandidate, filterMatches, findPlaces } from './ask.ts'
 
 const inventory = [
   { id: 1, name: 'Первая коробка', location: 'шкаф', hint: null, items: [{ id: 10, placeId: 1, name: 'Шестерня', details: null }] },
@@ -34,5 +35,45 @@ describe('filterMatches', () => {
       { placeId: 2, itemIds: [20], confidence: 'possible' },
       { placeId: 3, itemIds: [], confidence: 'possible' },
     ])
+  })
+})
+
+function modelReturning(value: unknown) {
+  return new MockLanguageModelV4({
+    doGenerate: async () => ({
+      content: [{ type: 'text', text: JSON.stringify(value) }],
+      finishReason: { unified: 'stop', raw: undefined },
+      usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 20, text: 20, reasoning: undefined } },
+      warnings: [],
+    }),
+  })
+}
+
+describe('cheap exact-name route', () => {
+  it('only admits one unambiguous exact inventory name', () => {
+    expect(exactNameCandidate('Где лежит Шестерня?', inventory)).toEqual({ placeId: 1, itemId: 10 })
+    expect(exactNameCandidate('Где шестерня и провод?', inventory)).toBeUndefined()
+    expect(exactNameCandidate('Где переходник?', inventory)).toBeUndefined()
+    expect(exactNameCandidate('Где шестерня?', [...inventory, { ...inventory[0]!, id: 5, items: [{ id: 50, placeId: 5, name: 'Шестерня', details: null }] }])).toBeUndefined()
+  })
+
+  it('uses the economy model for an exact name and returns only the verified item', async () => {
+    const primary = modelReturning({ matches: [] })
+    const economy = modelReturning({ matches: [{ placeId: 1, itemIds: [10], confidence: 'exact' }, { placeId: 2, itemIds: [20], confidence: 'exact' }] })
+    await expect(findPlaces(primary, 'Где шестерня?', inventory, undefined, economy)).resolves.toEqual([
+      { placeId: 1, itemIds: [10], confidence: 'exact' },
+    ])
+    expect(economy.doGenerateCalls).toHaveLength(1)
+    expect(primary.doGenerateCalls).toHaveLength(0)
+  })
+
+  it('falls back to the primary model when the economy answer misses the exact candidate', async () => {
+    const primary = modelReturning({ matches: [{ placeId: 1, itemIds: [10], confidence: 'exact' }] })
+    const economy = modelReturning({ matches: [] })
+    await expect(findPlaces(primary, 'Где шестерня?', inventory, undefined, economy)).resolves.toEqual([
+      { placeId: 1, itemIds: [10], confidence: 'exact' },
+    ])
+    expect(economy.doGenerateCalls).toHaveLength(1)
+    expect(primary.doGenerateCalls).toHaveLength(1)
   })
 })
