@@ -11,6 +11,7 @@ import { cancelChange, confirmChange, prepareSettingChange, rejectChange } from 
 import type { openControlRepository } from './control/repository.ts'
 import { createControlToolExecutor } from './control/tools.ts'
 import { readActiveManagedConfig } from './control/config-reader.ts'
+import { formatListSection } from './format.ts'
 
 type Store = ReturnType<typeof openTelemetryStore>
 type Memory = ReturnType<typeof createObserverMemory>
@@ -170,11 +171,12 @@ async function currentServiceStatus() {
     if(component.status==='ok')return `${label}: доступен${component.httpStatus?` (HTTP ${component.httpStatus})`:''}`
     return `${label}: ${component.status==='error'?`ошибка HTTP ${component.httpStatus??'?'}`:`недоступен (${component.code??'unknown'})`}`
   }
-  const metricLines=metrics.map(({definition,samples,error})=>{
-    if(error)return `${definition.label}: ${error==='no_data'?'нет данных':`недоступно (${error})`}`
-    return `${definition.label}: ${samples.map(sample=>`${sample.target?`${sample.target} `:''}${definition.unit==='%'?`${sample.value.toFixed(1)}%`:Number.isInteger(sample.value)?sample.value:sample.value.toFixed(2)} (точка ${new Date(sample.timestamp).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'})} МСК)`).join('; ')}`
+  const metricLines=metrics.flatMap(({definition,samples,error})=>{
+    if(error)return [`${definition.label}: ${error==='no_data'?'нет данных':`недоступно (${error})`}`]
+    return samples.map(sample=>`${definition.label}${sample.target?` · ${sample.target}`:''}: ${definition.unit==='%'?`${sample.value.toFixed(1)}%`:Number.isInteger(sample.value)?sample.value:sample.value.toFixed(2)} (точка ${new Date(sample.timestamp).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'})} МСК)`)
   })
-  return `Состояние сервиса · ${new Date().toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК\n${componentLabel('service','API приложения')}\n${componentLabel('monitoring','Monitoring API')}\n${componentLabel('prometheus','Prometheus')}\n${componentLabel('loki','Loki / хранилище логов')}\n${componentLabel('alloy','Alloy / сбор журналов')}\n\nМетрики Prometheus за последние 5 минут (указано время последней доступной точки):\n${metricLines.join('\n')}`
+  const componentLines=[componentLabel('service','API приложения'),componentLabel('monitoring','Monitoring API'),componentLabel('prometheus','Prometheus'),componentLabel('loki','Loki / хранилище логов'),componentLabel('alloy','Alloy / сбор журналов')]
+  return `Состояние сервиса · ${new Date().toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК\n\n${formatListSection('Компоненты',componentLines)}\n\n${formatListSection('Метрики Prometheus · последние 5 минут',metricLines,'нет данных')}`
 }
 async function report(store:Store,from:Date,to:Date) {
   let rows:Array<{source:string;calls:number;errors:number;assistantDiagnostics:number;inputTokens:number;outputTokens:number;costRub:number;unknownCosts:number;averageDurationMs:number}>
@@ -198,7 +200,22 @@ async function report(store:Store,from:Date,to:Date) {
   const observer=rows.find(r=>r.source==='observer')
   const periodStart=from.toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'})
   const periodEnd=to.toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'})
-  return `Сводка · ${from.toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'})} МСК, ${periodStart}–${periodEnd}\nРасход: ${all.cost.toFixed(2)} ₽${observer?` (наблюдатель ${Number(observer.costRub||0).toFixed(2)} ₽)`:''}\nВызовы: ${all.calls}; ошибки провайдера: ${all.errors} (${all.calls?(100*all.errors/all.calls).toFixed(1):'0.0'}%)\nОшибки обработки помощника: ${all.diagnostics}\nТокены: вход ${all.input}; выход ${all.output}\nНеизвестная стоимость: ${all.unknown}\nИнструменты: ${toolCalls.map(row=>`${row.toolName}: ${row.calls} (ошибок ${row.errors})`).join('; ')||'вызовов нет'}\nДорогие вызовы: ${expensive.map((r)=>`${r.model} · ${Number(r.costRub).toFixed(2)} ₽`).join('; ')||'нет данных'}\nМедленные вызовы: ${slow.map((r)=>`${r.model} · ${(r.durationMs/1000).toFixed(1)} с`).join('; ')||'нет данных'}\nОбновлено: ${new Date().toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'})} МСК`
+  const title=`Сводка · ${from.toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'})} МСК, ${periodStart}–${periodEnd}`
+  const overview=[
+    `Расход: ${all.cost.toFixed(2)} ₽${observer?` (наблюдатель ${Number(observer.costRub||0).toFixed(2)} ₽)`:''}`,
+    `Вызовы: ${all.calls}`,
+    `Ошибки провайдера: ${all.errors} (${all.calls?(100*all.errors/all.calls).toFixed(1):'0.0'}%)`,
+    `Ошибки обработки помощника: ${all.diagnostics}`,
+    `Токены: вход ${all.input}, выход ${all.output}`,
+    `Неизвестная стоимость: ${all.unknown}`,
+  ]
+  const sections=[
+    formatListSection('Итоги',overview),
+    formatListSection('Инструменты',toolCalls.map(row=>`${row.toolName}: ${row.calls} вызовов, ошибок ${row.errors}`),'вызовов нет'),
+    formatListSection('Самые дорогие вызовы',expensive.map(row=>`${row.model} · ${Number(row.costRub).toFixed(2)} ₽`)),
+    formatListSection('Самые медленные вызовы',slow.map(row=>`${row.model} · ${(row.durationMs/1000).toFixed(1)} с`)),
+  ]
+  return `${title}\n\n${sections.join('\n\n')}\n\nОбновлено: ${new Date().toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'})} МСК`
 }
 async function errorsReport(store:Store) {
   const to=new Date(),from=new Date(to.getTime()-86400000)
@@ -211,7 +228,11 @@ async function errorsReport(store:Store) {
     rows=store.errors(from.toISOString(),to.toISOString(),20) as typeof rows
   }
   if(!rows.length)return 'Ошибок с диагностическими кодами за последние 24 часа нет.'
-  return `Ошибки за последние 24 часа:\n${rows.map(row=>`${new Date(row.startedAt).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК · ${row.errorCode}${row.diagnosticCode?` / ${row.diagnosticCode}`:''}\n${row.operation} · ${row.model}${row.phase?` · ${row.phase}`:''}${row.toolName?` · ${row.toolName}`:''}\ntraceId: ${row.traceId}`).join('\n\n')}`
+  return `Ошибки · последние 24 часа\n\n${rows.map(row=>[
+    `• ${new Date(row.startedAt).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК · ${row.errorCode}${row.diagnosticCode?` / ${row.diagnosticCode}`:''}`,
+    `  Операция: ${row.operation} · ${row.model}${row.phase?` · ${row.phase}`:''}${row.toolName?` · ${row.toolName}`:''}`,
+    `  traceId: ${row.traceId}`,
+  ].join('\n')).join('\n\n')}`
 }
 async function settings(store:Store) {
   const localSettings={
@@ -420,7 +441,11 @@ async function handle(update:Update,store:Store,memory:Memory,repository:Control
     if(text==='/status') {
       const state=await settings(store)
       const current={budgetRub:Number(store.getSetting('budgetRub')?.value??'500'),consecutiveFailures:Number(store.getSetting('consecutiveFailures')?.value??'3'),errorRatePercent:Number(store.getSetting('errorRatePercent')?.value??'10'),errorWindowMinutes:Number(store.getSetting('errorWindowMinutes')?.value??'5'),minimumCalls:Number(store.getSetting('minimumCalls')?.value??'20')}
-      return send(message.chat.id,`${await currentServiceStatus()}\n\nИсточник настроек: ${state.source}\nБюджет: ${current.budgetRub} ₽/сутки\nПорог: ${current.consecutiveFailures} ошибок подряд или ${current.errorRatePercent}% за ${current.errorWindowMinutes} мин при ${current.minimumCalls}+ вызовах.`)
+      return send(message.chat.id,`${await currentServiceStatus()}\n\n${formatListSection('Настройки оповещений',[
+        `Источник: ${state.source}`,
+        `Бюджет: ${current.budgetRub} ₽/сутки`,
+        `Порог: ${current.consecutiveFailures} ошибок подряд или ${current.errorRatePercent}% за ${current.errorWindowMinutes} мин при ${current.minimumCalls}+ вызовах`,
+      ])}`)
     }
     if(text==='/report') {
       const {start}=dates()
