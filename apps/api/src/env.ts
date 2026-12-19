@@ -1,8 +1,12 @@
+export type ReasoningEffort = 'none' | 'low' | 'high'
+
 export interface AppEnv {
   llmBaseURL: string
   llmApiKey: string
   llmVisionModel: string
   llmTextModel: string
+  visionReasoningEffort?: ReasoningEffort
+  textReasoningEffort?: ReasoningEffort
   appAccessToken: string
   dataDir: string
   port: number
@@ -17,6 +21,13 @@ export interface AppEnv {
   embeddingModel: string | null
   embeddingBaseURL: string
   embeddingApiKey: string
+}
+
+function reasoningEffort(source: NodeJS.ProcessEnv, name: string): ReasoningEffort | undefined {
+  const value = source[name]
+  if (!value || value === 'default') return undefined
+  if (value === 'none' || value === 'low' || value === 'high') return value
+  throw new Error(`Некорректная переменная ${name}. Ожидается none, low, high или default.`)
 }
 
 function required(source: NodeJS.ProcessEnv, name: string): string {
@@ -82,6 +93,8 @@ export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     llmApiKey: required(source, 'LLM_API_KEY'),
     llmVisionModel: required(source, 'LLM_VISION_MODEL'),
     llmTextModel: required(source, 'LLM_TEXT_MODEL'),
+    visionReasoningEffort: reasoningEffort(source, 'LLM_VISION_REASONING_EFFORT'),
+    textReasoningEffort: reasoningEffort(source, 'LLM_TEXT_REASONING_EFFORT'),
     appAccessToken,
     dataDir: source.DATA_DIR?.trim() || './data',
     port: positiveInteger(source, 'PORT', 3000),

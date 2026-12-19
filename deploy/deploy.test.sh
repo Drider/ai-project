@@ -143,6 +143,7 @@ MONITORING_INGEST_TOKEN='test-monitoring-ingest-token-at-least-32-chars' \
 MONITORING_SETTINGS_TOKEN='test-monitoring-settings-token-at-least-32-chars' \
 ASSISTANT_ENABLED='true' \
 LLM_ASSISTANT_MODEL='test-assistant' \
+LLM_TEXT_REASONING_EFFORT='default' \
 LLM_EMBEDDING_MODEL='test-embedding' \
 LLM_EMBEDDING_BASE_URL='https://embed.example.invalid/v1' \
 LLM_EMBEDDING_API_KEY='test-embedding-key' \
@@ -166,6 +167,8 @@ for expected in \
   "TELEGRAM_OWNER_ID='159769594'" \
   "TELEGRAM_CHAT_ID='159769594'" \
   "LLM_ASSISTANT_MODEL='test-assistant'" \
+  "LLM_VISION_REASONING_EFFORT='none'" \
+  "LLM_TEXT_REASONING_EFFORT='default'" \
   "LLM_ECONOMY_MODEL='mistralai/mistral-nemo'" \
   "AI_USER_REQUEST_LIMIT='1400'" \
   "AI_DAILY_BUDGET_RUB='100'" \

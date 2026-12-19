@@ -71,6 +71,8 @@ GitHub Actions запускается при push в `main`: проверяет 
 | `SSH_HOST` | SSH-адрес deploy-пользователя, например `deploy@vps.example.com` |
 | `LLM_BASE_URL` | Базовый URL API провайдера моделей |
 | `LLM_VISION_MODEL` | ID модели для распознавания изображений |
+| `LLM_VISION_REASONING_EFFORT` | Режим рассуждений при распознавании фото. При деплое по умолчанию `none`. |
+| `LLM_TEXT_REASONING_EFFORT` | Режим основной модели быстрого поиска. При деплое по умолчанию `none`. |
 | `LLM_TEXT_MODEL` | ID модели для текстового поиска |
 | `PHOTO_STORAGE_WARNING_BYTES` | Порог предупреждения в байтах; необязательная, по умолчанию `8589934592` |
 | `ASSISTANT_ENABLED` | Включить помощника; по умолчанию `false` |

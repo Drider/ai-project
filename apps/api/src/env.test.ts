@@ -10,6 +10,18 @@ const validEnv = {
 }
 
 describe('readEnv', () => {
+  it('reads independent reasoning settings and supports restoring provider defaults', () => {
+    const env = readEnv({ ...validEnv, LLM_VISION_REASONING_EFFORT: 'none', LLM_TEXT_REASONING_EFFORT: 'low' })
+    expect(env.visionReasoningEffort).toBe('none')
+    expect(env.textReasoningEffort).toBe('low')
+    expect(readEnv({ ...validEnv, LLM_VISION_REASONING_EFFORT: 'default' }).visionReasoningEffort).toBeUndefined()
+    expect(readEnv(validEnv).textReasoningEffort).toBeUndefined()
+  })
+
+  it.each(['LLM_VISION_REASONING_EFFORT', 'LLM_TEXT_REASONING_EFFORT'])('rejects invalid %s', (key) => {
+    expect(() => readEnv({ ...validEnv, [key]: 'noen' })).toThrow(key)
+  })
+
   it('rejects access tokens that cannot be sent as a Bearer token', () => {
     expect(() => readEnv({
       ...validEnv,

@@ -161,6 +161,10 @@ if assistant_enabled == "true" and not embedding_model:
     raise SystemExit("LLM_EMBEDDING_MODEL is required when the assistant is enabled.")
 assistant_model = values.get("LLM_ASSISTANT_MODEL", "").strip() or values["LLM_TEXT_MODEL"]
 economy_model = values.get("LLM_ECONOMY_MODEL", "").strip() or "mistralai/mistral-nemo"
+for key in ("LLM_VISION_REASONING_EFFORT", "LLM_TEXT_REASONING_EFFORT"):
+    values[key] = values.get(key) or "none"
+    if values[key] not in ("none", "low", "high", "default"):
+        raise SystemExit(f"{key} must be none, low, high or default.")
 ai_user_request_limit = values.get("AI_USER_REQUEST_LIMIT", "").strip() or "1400"
 ai_daily_budget_rub = values.get("AI_DAILY_BUDGET_RUB", "").strip() or "100"
 if not re.fullmatch(r"[1-9][0-9]{0,6}", ai_user_request_limit):
@@ -203,6 +207,8 @@ deployment_values = {
     "ASSISTANT_ENABLED": assistant_enabled,
     "LLM_ASSISTANT_MODEL": assistant_model,
     "LLM_ECONOMY_MODEL": economy_model,
+    "LLM_VISION_REASONING_EFFORT": values["LLM_VISION_REASONING_EFFORT"],
+    "LLM_TEXT_REASONING_EFFORT": values["LLM_TEXT_REASONING_EFFORT"],
     "AI_USER_REQUEST_LIMIT": ai_user_request_limit,
     "AI_DAILY_BUDGET_RUB": ai_daily_budget_rub,
     "LLM_EMBEDDING_MODEL": embedding_model,

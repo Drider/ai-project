@@ -60,6 +60,8 @@ const models = createModels({
   apiKey: env.llmApiKey,
   visionModel: env.llmVisionModel,
   textModel: env.llmTextModel,
+  visionReasoningEffort: env.visionReasoningEffort,
+  textReasoningEffort: env.textReasoningEffort,
   assistantModel: env.assistantModel,
   economyModel: env.economyModel,
 }, admission)
