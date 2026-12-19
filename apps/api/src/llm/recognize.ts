@@ -11,7 +11,7 @@ export interface RecognizeRequest {
   existingNames: string[]
 }
 
-const DEFAULT_TIMEOUT_MS = 60_000
+const DEFAULT_TIMEOUT_MS = 90_000
 
 function normalizedName(value: string): string {
   return value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('ru-RU')
@@ -25,8 +25,10 @@ export async function recognizeItems(
   model: LanguageModel,
   request: RecognizeRequest,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<ItemInput[]> {
   try {
+    if (signal?.aborted) throw toLlmError(signal.reason)
     const existing = new Set(request.existingNames.map(normalizedName))
     const images = request.photos.map(({ data, mediaType }) => ({ type: 'file' as const, mediaType, data }))
     const { output } = await generateText({
@@ -34,6 +36,7 @@ export async function recognizeItems(
       output: Output.object({ schema: recognizeModelOutput }),
       maxRetries: 0,
       timeout: timeoutMs,
+      abortSignal: signal,
       system: [
         'Ты помогаешь вести точный инвентарь вещей в коробках. Отвечай только по-русски.',
         'Переписывай надписи и артикулы с фотографий дословно в details.',
@@ -52,6 +55,7 @@ export async function recognizeItems(
         ],
       }],
     })
+    if (signal?.aborted) throw toLlmError(signal.reason)
 
     const seen = new Set(existing)
     const result: ItemInput[] = []

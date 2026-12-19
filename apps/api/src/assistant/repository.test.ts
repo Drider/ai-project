@@ -98,7 +98,9 @@ describe('assistant repository', () => {
     const overflowConversation = repository.createConversation()
     expect(repository.enqueueMessage(overflowConversation.id, message('Переполнение'))).toMatchObject({ kind: 'blocked', code: 'queue_full' })
 
-    clockTime = '2030-01-01T00:00:21.000Z'
+    clockTime = '2030-01-01T00:00:44.000Z'
+    expect(repository.expireQueuedTurns()).toBe(0)
+    clockTime = '2030-01-01T00:00:45.000Z'
     expect(repository.expireQueuedTurns()).toBe(12)
     for (const turn of turns) expect(repository.getTurn(turn.id)).toMatchObject({ status: 'failed', error: { code: 'queue_timeout' } })
     expect(repository.getConversation(turns[0]!.conversationId, { limit: 10 })?.events.some(({ part }) => part.type === 'notice' && part.code === 'queue_timeout')).toBe(true)

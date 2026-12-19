@@ -76,4 +76,15 @@ describe('cheap exact-name route', () => {
     expect(economy.doGenerateCalls).toHaveLength(1)
     expect(primary.doGenerateCalls).toHaveLength(1)
   })
+
+  it('does not continue to the primary model after the overall request deadline aborts', async () => {
+    const primary = modelReturning({ matches: [{ placeId: 1, itemIds: [10], confidence: 'exact' }] })
+    const economy = modelReturning({ matches: [] })
+    const signal = AbortSignal.abort(new DOMException('request deadline exceeded', 'TimeoutError'))
+
+    await expect(findPlaces(primary, 'Где шестерня?', inventory, undefined, economy, signal))
+      .rejects.toMatchObject({ kind: 'timeout' })
+    expect(economy.doGenerateCalls).toHaveLength(0)
+    expect(primary.doGenerateCalls).toHaveLength(0)
+  })
 })

@@ -88,6 +88,20 @@ function createAbortError(): Error {
   return error
 }
 
+function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : createAbortError())
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener('abort', abort)
+    const abort = () => {
+      cleanup()
+      reject(signal.reason instanceof Error ? signal.reason : createAbortError())
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    promise.then((value) => { cleanup(); resolve(value) }, (error) => { cleanup(); reject(error) })
+  })
+}
+
 export function createAiAdmission(db: Database.Database, config: AdmissionConfig = {}) {
   const now = config.now ?? (() => new Date())
   const userRequestLimit = config.userRequestLimit ?? 1400
@@ -95,8 +109,8 @@ export function createAiAdmission(db: Database.Database, config: AdmissionConfig
   const reserveMicroRub = config.reserveMicroRub ?? 1_000_000
   const maxConcurrent = config.maxConcurrent ?? 3
   const maxQueue = config.maxQueue ?? 16
-  const queueTimeoutMs = config.queueTimeoutMs ?? 8_000
-  const attemptTimeoutMs = config.attemptTimeoutMs ?? 10_000
+  const queueTimeoutMs = config.queueTimeoutMs ?? 12_000
+  const attemptTimeoutMs = config.attemptTimeoutMs ?? 15_000
   const maxRetries = config.maxRetries ?? 1
   const circuitFailureThreshold = config.circuitFailureThreshold ?? 3
   const circuitOpenMs = config.circuitOpenMs ?? 30_000
@@ -304,7 +318,8 @@ export function createAiAdmission(db: Database.Database, config: AdmissionConfig
       }>
   }
 
-  async function getOrLoad<T>(key: string, loader: () => Promise<T>): Promise<{ value: T; hit: boolean }> {
+  async function getOrLoad<T>(key: string, loader: () => Promise<T>, signal?: AbortSignal): Promise<{ value: T; hit: boolean }> {
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : createAbortError()
     const timestamp = now().getTime()
     const cached = cache.get(key)
     if (cached && cached.expiresAt > timestamp) {
@@ -320,13 +335,11 @@ export function createAiAdmission(db: Database.Database, config: AdmissionConfig
     const pending = inflight.get(key)
     if (pending) {
       cacheHits++
-      return { value: structuredClone(await pending as T), hit: true }
+      return { value: structuredClone(await waitWithSignal(pending as Promise<T>, signal)), hit: true }
     }
     cacheMisses++
-    const request = loader()
-    inflight.set(key, request)
-    try {
-      const value = await request
+    let request: Promise<T>
+    request = Promise.resolve().then(loader).then((value) => {
       const serialized = JSON.stringify(value)
       const size = Buffer.byteLength(serialized)
       if (size <= cacheMaxBytes) {
@@ -339,10 +352,12 @@ export function createAiAdmission(db: Database.Database, config: AdmissionConfig
         cache.set(key, { value: structuredClone(value), size, expiresAt: timestamp + cacheTtlMs })
         cacheBytes += size
       }
-      return { value, hit: false }
-    } finally {
-      inflight.delete(key)
-    }
+      return value
+    }).finally(() => {
+      if (inflight.get(key) === request) inflight.delete(key)
+    })
+    inflight.set(key, request)
+    return { value: await waitWithSignal(request, signal), hit: false }
   }
 
   function status() {

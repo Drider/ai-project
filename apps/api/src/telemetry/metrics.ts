@@ -213,7 +213,7 @@ function boundedCall(input: {
     modelId: input.modelId,
     estimatedCostMicroRub: Math.max(1, Math.ceil(maxCost * 1_000_000)),
     signal: originalSignal,
-    timeoutMs: input.operation === 'recognize' ? 20_000 : input.operation === 'ask' ? 8_000 : 10_000,
+    timeoutMs: input.operation === 'recognize' ? 35_000 : input.operation === 'ask' ? 15_000 : input.operation === 'assistant' ? 20_000 : 6_000,
     maxRetries: 1,
     estimateCost: (result) => {
       const usage = result && typeof result === 'object' && 'usage' in result ? (result as { usage?: unknown }).usage : undefined

@@ -46,7 +46,7 @@ export function createEmbeddingClient(config: { baseURL?: string; apiKey?: strin
               })
         }
         const { embeddings, usage, providerMetadata } = config.admission
-          ? (await config.admission.getOrLoad(cacheKey, load)).value
+          ? (await config.admission.getOrLoad(cacheKey, load, signal)).value
           : await load()
         const dimensions = embeddings[0]?.length
         if (embeddings.length !== texts.length || !dimensions) throw new Error('Invalid embedding count')

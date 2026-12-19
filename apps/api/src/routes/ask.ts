@@ -16,6 +16,7 @@ const invalidRequest = {
 }
 
 type AiAdmission = ReturnType<typeof createAiAdmission>
+const ASK_REQUEST_DEADLINE_MS = 45_000
 
 export function createAskRoutes(store: Store, models: Models, admission?: AiAdmission) {
   return new Hono().post('/ask', zValidator('json', askInput, (result, c) => {
@@ -37,6 +38,7 @@ export function createAskRoutes(store: Store, models: Models, admission?: AiAdmi
     }
 
     let outcome: 'success' | 'error' | 'rejected' = 'success'
+    const requestSignal = AbortSignal.timeout(ASK_REQUEST_DEADLINE_MS)
     try {
       const cacheKey = createHash('sha256').update(JSON.stringify({
         version: ASK_PROMPT_VERSION,
@@ -46,8 +48,8 @@ export function createAskRoutes(store: Store, models: Models, admission?: AiAdmi
         inventory,
       })).digest('hex')
       const modelMatches = admission
-        ? (await admission.getOrLoad(cacheKey, () => findPlaces(models.text, question, inventory, undefined, models.economy))).value
-        : await findPlaces(models.text, question, inventory, undefined, models.economy)
+        ? (await admission.getOrLoad(cacheKey, () => findPlaces(models.text, question, inventory, undefined, models.economy, requestSignal), requestSignal)).value
+        : await findPlaces(models.text, question, inventory, undefined, models.economy, requestSignal)
       const currentMatches = filterMatches(modelMatches, store.inventory())
       const matches = currentMatches.flatMap((match) => {
         const place = store.getPlace(match.placeId)
@@ -62,6 +64,10 @@ export function createAskRoutes(store: Store, models: Models, admission?: AiAdmi
       })
       return c.json({ matches })
     } catch (error) {
+      if (requestSignal.aborted) {
+        outcome = 'error'
+        return c.json({ error: 'llm_timeout' as const, message: 'Поиск занял слишком много времени. Попробуйте ещё раз.' }, 504)
+      }
       if (!(error instanceof LlmError)) { outcome = 'error'; throw error }
       outcome = error.kind === 'failed' || error.kind === 'timeout' ? 'error' : 'rejected'
       if (error.kind === 'timeout') {

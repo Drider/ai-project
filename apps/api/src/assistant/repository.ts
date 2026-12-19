@@ -53,7 +53,7 @@ interface Cursor {
 const DEFAULT_PAGE_SIZE = 50
 const MAX_PAGE_SIZE = 100
 const MAX_QUEUED_TURNS = 12
-const MAX_QUEUE_WAIT_MS = 20_000
+const MAX_QUEUE_WAIT_MS = 45_000
 
 function parseJson<T>(value: string): T {
   return JSON.parse(value) as T

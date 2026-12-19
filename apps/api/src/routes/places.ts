@@ -22,6 +22,7 @@ function parseId(value: string): number | null {
 }
 
 type AiAdmission = ReturnType<typeof createAiAdmission>
+const RECOGNIZE_REQUEST_DEADLINE_MS = 90_000
 
 export function createPlaceRoutes(store: Store, photos: PhotoStorage, models: Models, admission?: AiAdmission) {
   return new Hono()
@@ -78,6 +79,7 @@ export function createPlaceRoutes(store: Store, photos: PhotoStorage, models: Mo
       }
 
       let outcome: 'success' | 'error' | 'rejected' = 'success'
+      const requestSignal = AbortSignal.timeout(RECOGNIZE_REQUEST_DEADLINE_MS)
       try {
         const photosForModel = await Promise.all(fileNames.map((fileName) => photos.read(fileName)))
         const recognitionInput = {
@@ -90,10 +92,14 @@ export function createPlaceRoutes(store: Store, photos: PhotoStorage, models: Mo
           .update(JSON.stringify({ model: getModelId(models.vision), placeName: place.name, hint: place.hint, existingNames: recognitionInput.existingNames }))
         for (const photo of photosForModel) digest.update(photo.mediaType).update(photo.data)
         const items = admission
-          ? (await admission.getOrLoad(`recognize:${digest.digest('hex')}`, () => recognizeItems(models.vision, recognitionInput))).value
-          : await recognizeItems(models.vision, recognitionInput)
+          ? (await admission.getOrLoad(`recognize:${digest.digest('hex')}`, () => recognizeItems(models.vision, recognitionInput, undefined, requestSignal), requestSignal)).value
+          : await recognizeItems(models.vision, recognitionInput, undefined, requestSignal)
         return c.json({ items })
       } catch (error) {
+        if (requestSignal.aborted) {
+          outcome = 'error'
+          return c.json({ error: 'llm_timeout' as const, message: 'Распознавание заняло слишком много времени. Попробуйте ещё раз.' }, 504)
+        }
         if (!(error instanceof LlmError)) { outcome = 'error'; throw error }
         outcome = error.kind === 'failed' || error.kind === 'timeout' ? 'error' : 'rejected'
         if (error.kind === 'timeout') {

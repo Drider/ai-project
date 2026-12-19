@@ -214,7 +214,7 @@ describe('recognize and ask API routes', () => {
 
   it('обслуживает параллельную серию с заданной параллельностью и возвращает понятный ответ при отключённой модели', async () => {
     const db = openDatabase(':memory:')
-    const admission = createAiAdmission(db, { maxConcurrent: 2, maxQueue: 8, queueTimeoutMs: 1_000, attemptTimeoutMs: 1_000, maxRetries: 0, reserveMicroRub: 1 })
+    const admission = createAiAdmission(db, { maxConcurrent: 3, maxQueue: 16, queueTimeoutMs: 12_000, attemptTimeoutMs: 15_000, maxRetries: 0, reserveMicroRub: 1 })
     let active = 0
     let peak = 0
     const slowModel = new MockLanguageModelV4({
@@ -235,7 +235,7 @@ describe('recognize and ask API routes', () => {
     const responses = await Promise.all(requests)
     expect(responses.every((response) => response.status === 200)).toBe(true)
     expect(slowModel.doGenerateCalls).toHaveLength(10)
-    expect(peak).toBe(2)
+    expect(peak).toBe(3)
 
     const failedModel = new MockLanguageModelV4({
       modelId: 'deepseek/deepseek-v4.1-flash',

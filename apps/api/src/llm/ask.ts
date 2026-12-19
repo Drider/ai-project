@@ -12,8 +12,8 @@ export interface InventoryPlace {
   items: Item[]
 }
 
-const DEFAULT_TIMEOUT_MS = 30_000
-const SHORT_TIMEOUT_MS = 8_000
+const DEFAULT_TIMEOUT_MS = 15_000
+const SHORT_TIMEOUT_MS = 10_000
 export const ASK_PROMPT_VERSION = 'ask-v2-compact'
 
 export function filterMatches(
@@ -55,8 +55,10 @@ export async function findPlaces(
   inventory: InventoryPlace[],
   timeoutMs = DEFAULT_TIMEOUT_MS,
   economyModel?: LanguageModel,
+  signal?: AbortSignal,
 ): Promise<AskModelOutput['matches']> {
   if (inventory.length === 0) return []
+  if (signal?.aborted) throw toLlmError(signal.reason)
 
   const cheapCandidate = economyModel ? exactNameCandidate(question, inventory) : undefined
   const compactInventory = inventory.map((place) => ({
@@ -73,6 +75,7 @@ export async function findPlaces(
       output: Output.object({ schema: askModelOutput }),
       maxRetries: 0,
       timeout: targetTimeout,
+      abortSignal: signal,
       maxOutputTokens: outputLimit,
       system: [
         'Ищи вещи только в переданном инвентаре. Верни структурированный результат с id коробок и вещей из данных.',
@@ -81,6 +84,7 @@ export async function findPlaces(
       ].join('\n'),
       messages: [{ role: 'user', content: `Вопрос: ${question}\nИнвентарь: ${JSON.stringify(compactInventory)}` }],
     })
+    if (signal?.aborted) throw toLlmError(signal.reason)
     return filterMatches(output.matches, inventory)
   }
 
@@ -90,7 +94,8 @@ export async function findPlaces(
         const cheapMatches = await generate(economyModel, SHORT_TIMEOUT_MS, 512)
         const proven = cheapMatches.some((match) => match.placeId === cheapCandidate.placeId && match.itemIds.includes(cheapCandidate.itemId))
         if (proven) return [{ placeId: cheapCandidate.placeId, itemIds: [cheapCandidate.itemId], confidence: 'exact' }]
-      } catch {
+      } catch (error) {
+        if (signal?.aborted) throw toLlmError(signal.reason ?? error)
         // A cheap model failure or an unverified answer falls through to the primary route.
       }
     }

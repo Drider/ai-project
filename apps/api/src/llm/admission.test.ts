@@ -43,6 +43,28 @@ describe('AI admission control', () => {
     db.close()
   })
 
+  it('lets a coalesced request stop waiting at its own deadline', async () => {
+    const { db, admission } = makeAdmission()
+    let loads = 0
+    let finishLoad: ((value: { matches: number[] }) => void) | undefined
+    const loader = () => {
+      loads++
+      return new Promise<{ matches: number[] }>((resolve) => { finishLoad = resolve })
+    }
+    const leader = admission.getOrLoad('ask:shared', loader)
+    const controller = new AbortController()
+    const deadline = new Error('request deadline exceeded')
+    deadline.name = 'TimeoutError'
+    const follower = admission.getOrLoad('ask:shared', loader, controller.signal)
+    controller.abort(deadline)
+
+    await expect(follower).rejects.toMatchObject({ name: 'TimeoutError' })
+    finishLoad?.({ matches: [1] })
+    await expect(leader).resolves.toMatchObject({ value: { matches: [1] } })
+    expect(loads).toBe(1)
+    db.close()
+  })
+
   it('aborts timed out calls and retries one transient failure', async () => {
     const { db, admission } = makeAdmission({ attemptTimeoutMs: 25, maxRetries: 1, dailyBudgetMicroRub: 10_000_000 })
     let calls = 0
