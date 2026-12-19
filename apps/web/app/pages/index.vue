@@ -50,5 +50,6 @@ async function ask(): Promise<void> {
     <section v-if="hasAsked && !errorMessage" class="results" aria-label="Результаты поиска">
       <AskResults :matches="matches" :loading="loading" />
     </section>
+    <PhotoSearch />
   </main>
 </template>

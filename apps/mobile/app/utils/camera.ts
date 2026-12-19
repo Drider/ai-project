@@ -2,6 +2,11 @@ import type { RestoredListenerEvent } from '@capacitor/app'
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera'
 
 const PENDING_PLACE_KEY = 'gde-pending-place'
+const CAMERA_TARGET_KEY = 'gde-camera-target'
+
+type CameraTarget = { kind: 'place'; placeId: number } | { kind: 'quick-search' }
+export type RestoredPhoto = CameraTarget & { photo: Blob }
+let captureInProgress = false
 
 interface CameraPhotoData {
   base64String?: string
@@ -32,9 +37,20 @@ function isCancelled(error: unknown): boolean {
   return /user cancelled photos app|user canceled photos app/i.test(message)
 }
 
-export async function takePhoto(placeId: number): Promise<Blob | null> {
-  localStorage.setItem(PENDING_PLACE_KEY, String(placeId))
+export function takePhoto(placeId: number): Promise<Blob | null> {
+  return takeCameraPhoto({ kind: 'place', placeId })
+}
+
+export function takeQuickSearchPhoto(): Promise<Blob | null> {
+  return takeCameraPhoto({ kind: 'quick-search' })
+}
+
+async function takeCameraPhoto(target: CameraTarget): Promise<Blob | null> {
+  if (captureInProgress) return null
+  captureInProgress = true
   try {
+    localStorage.removeItem(PENDING_PLACE_KEY)
+    localStorage.setItem(CAMERA_TARGET_KEY, target.kind === 'place' ? String(target.placeId) : target.kind)
     const photo = await Camera.getPhoto({
       quality: 80,
       width: 1600,
@@ -47,20 +63,26 @@ export async function takePhoto(placeId: number): Promise<Blob | null> {
     if (isCancelled(error)) return null
     throw error
   } finally {
-    localStorage.removeItem(PENDING_PLACE_KEY)
+    captureInProgress = false
+    localStorage.removeItem(CAMERA_TARGET_KEY)
   }
 }
 
-export async function restorePhoto(event: RestoredListenerEvent): Promise<{ placeId: number; photo: Blob } | null> {
+export async function restorePhoto(event: RestoredListenerEvent): Promise<RestoredPhoto | null> {
   if (event.pluginId !== 'Camera' || event.methodName !== 'getPhoto') return null
 
-  const placeId = Number(localStorage.getItem(PENDING_PLACE_KEY))
+  const saved = localStorage.getItem(CAMERA_TARGET_KEY) ?? localStorage.getItem(PENDING_PLACE_KEY)
+  localStorage.removeItem(CAMERA_TARGET_KEY)
   localStorage.removeItem(PENDING_PLACE_KEY)
-  if (!event.success || !Number.isSafeInteger(placeId) || placeId <= 0) return null
+  if (!event.success) return null
+  const placeId = Number(saved)
+  const target: CameraTarget | null = saved === 'quick-search' ? { kind: 'quick-search' }
+    : Number.isSafeInteger(placeId) && placeId > 0 ? { kind: 'place', placeId } : null
+  if (!target) return null
 
   try {
     const photo = photoBlob((event.data ?? {}) as CameraPhotoData)
-    return photo ? { placeId, photo } : null
+    return photo ? { ...target, photo } : null
   } catch {
     return null
   }

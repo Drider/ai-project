@@ -1,11 +1,8 @@
 import { bodyLimit } from 'hono/body-limit'
 import { Hono } from 'hono'
-import { detectImageType } from '../photos.ts'
+import { detectImageType, MAX_PHOTO_BYTES, MAX_PHOTO_REQUEST_BYTES } from '../photos.ts'
 import type { PhotoStorage } from '../photos.ts'
 import type { Store } from '../store.ts'
-
-const MAX_FILE_BYTES = 10 * 1024 * 1024
-const MAX_REQUEST_BYTES = MAX_FILE_BYTES + 100 * 1024
 
 function parseId(value: string): number | null {
   const id = Number(value)
@@ -15,7 +12,7 @@ function parseId(value: string): number | null {
 export function createPhotoRoutes(store: Store, photos: PhotoStorage) {
   return new Hono()
     .post('/places/:id/photos', bodyLimit({
-      maxSize: MAX_REQUEST_BYTES,
+      maxSize: MAX_PHOTO_REQUEST_BYTES,
       onError: (c) => c.json({ error: 'too_large' as const, message: 'Файл превышает размер 10 МБ.' }, 413),
     }), async (c) => {
       const placeId = parseId(c.req.param('id'))
@@ -32,7 +29,7 @@ export function createPhotoRoutes(store: Store, photos: PhotoStorage) {
       if (!(file instanceof File)) {
         return c.json({ error: 'invalid_request' as const, message: 'Выберите файл фотографии.' }, 400)
       }
-      if (file.size > MAX_FILE_BYTES) {
+      if (file.size > MAX_PHOTO_BYTES) {
         return c.json({ error: 'too_large' as const, message: 'Файл превышает размер 10 МБ.' }, 413)
       }
 

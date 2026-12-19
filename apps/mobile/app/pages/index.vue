@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { ApiRequestError } from '@gde/api-client'
 import type { AskMatch } from '@gde/contracts'
+import { Capacitor } from '@capacitor/core'
+import { takeQuickSearchPhoto } from '../utils/camera'
 
 const { $api } = useNuxtApp()
+const restoredPhoto = useState<Blob | null>('restored-quick-search-photo', () => null)
+const camera = Capacitor.isNativePlatform() ? takeQuickSearchPhoto : undefined
 const question = ref('')
 const matches = ref<AskMatch[]>([])
 const hasAsked = ref(false)
@@ -44,5 +48,6 @@ async function ask(): Promise<void> {
     <section v-if="hasAsked && !errorMessage" aria-label="Результаты поиска">
       <AskResults :matches="matches" :loading="loading" />
     </section>
+    <PhotoSearch :take-photo="camera" :restored-photo="restoredPhoto" @restored="restoredPhoto = null" />
   </main>
 </template>

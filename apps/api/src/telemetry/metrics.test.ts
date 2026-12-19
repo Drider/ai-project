@@ -56,3 +56,62 @@ describe('telemetry trace correlation', () => {
     expect(serialized).not.toContain('private-key')
   })
 })
+
+describe('image diagnostics', () => {
+  afterEach(() => {
+    configureTelemetrySink(undefined)
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([false, true])('omits image request and provider echo with raw capture enabled (failure=%s)', async (fails) => {
+    vi.stubEnv('MONITORING_API_URL', 'https://monitor.example')
+    vi.stubEnv('MONITORING_READ_TOKEN', 'test-token')
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ captureContent: true, captureRaw: true })))
+    const events: Array<Record<string, unknown>> = []
+    configureTelemetrySink((event) => events.push(event))
+    const marker = 'synthetic-image-byte-marker'
+    const temporaryUrl = 'https://example.invalid/temporary-photo'
+    const middleware = createModelMetricsMiddleware('recognize')
+    const call = () => middleware.wrapGenerate({
+      model: { modelId: 'flash/vision' },
+      params: { prompt: [{ role: 'user', content: [{ type: 'file', data: marker, mediaType: 'image/jpeg' }] }] },
+      doGenerate: async () => {
+        if (fails) throw Object.assign(new Error(`${marker} ${temporaryUrl}`), { requestBodyValues: marker, responseBody: marker })
+        return {
+          content: [{ type: 'text', text: marker }],
+          request: { body: { image_url: { url: temporaryUrl } } },
+          response: { body: marker },
+        }
+      },
+    } as never)
+    if (fails) await expect(call()).rejects.toThrow()
+    else await call()
+    await vi.waitFor(() => expect(events).toHaveLength(1))
+    expect(events[0]).toMatchObject({ status: fails ? 'error' : 'success', phase: 'model_call' })
+    expect(JSON.stringify(events[0])).not.toContain(marker)
+    expect(JSON.stringify(events[0])).not.toContain(temporaryUrl)
+  })
+})
+
+it('keeps photo-search model calls correlated and omits the derived query from raw capture', async () => {
+  vi.stubEnv('MONITORING_API_URL', 'https://monitor.example')
+  vi.stubEnv('MONITORING_READ_TOKEN', 'test-token')
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ captureContent: true, captureRaw: true })))
+  const events: Array<Record<string, unknown>> = []
+  configureTelemetrySink((event) => events.push(event))
+  try {
+    await withTelemetryTrace('photo-search-id', () => createModelMetricsMiddleware('ask').wrapGenerate({
+      model: { modelId: 'flash/text' },
+      params: { prompt: [{ role: 'user', content: 'temporary-photo-url-echoed-by-vision' }] },
+      doGenerate: async () => ({ content: [{ type: 'text', text: '{"matches":[]}' }] }),
+    } as never), { omitContent: true })
+    await vi.waitFor(() => expect(events).toHaveLength(1))
+    expect(events[0]).toMatchObject({ traceId: 'photo-search-id', operation: 'ask', status: 'success' })
+    expect(JSON.stringify(events[0])).not.toContain('temporary-photo-url-echoed-by-vision')
+  } finally {
+    configureTelemetrySink(undefined)
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  }
+})

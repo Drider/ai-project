@@ -1,0 +1,148 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { MockLanguageModelV4 } from 'ai/test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import type { PhotoSearchView } from '@gde/contracts'
+import { createApp } from '../app.ts'
+import { openDatabase } from '../db.ts'
+import { createAiAdmission } from '../llm/admission.ts'
+import { createPhotoStorage } from '../photos.ts'
+import { createPhotoSearchRepository } from '../photo-search/repository.ts'
+import { createStore } from '../store.ts'
+
+const token = 'photo-search-test-token'
+const auth = { Authorization: `Bearer ${token}` }
+const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0x02])
+
+function modelReturning(value: unknown) {
+  return new MockLanguageModelV4({
+    doGenerate: async () => ({
+      content: [{ type: 'text', text: JSON.stringify(value) }],
+      finishReason: { unified: 'stop', raw: undefined },
+      usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 20, text: 20, reasoning: undefined } },
+      warnings: [],
+    }),
+  })
+}
+
+const gp = { name: 'Аккумулятор GP', details: 'ReENERGY 1000', photoIndexes: [0] }
+const receivers = {
+  candidates: [
+    { name: 'Приёмник', details: 'P10F', photoIndexes: [0] },
+    { name: 'Приёмник', details: 'P6F V5', photoIndexes: [0] },
+  ],
+  primaryIndex: null,
+}
+
+let db: ReturnType<typeof openDatabase>
+let dir: string
+let now: number
+const start = Date.parse('2026-12-20T09:00:00Z')
+
+beforeEach(async () => {
+  db = openDatabase(':memory:')
+  dir = await mkdtemp(join(tmpdir(), 'gde-photo-search-'))
+  now = start
+})
+
+afterEach(async () => {
+  db.close()
+  await rm(dir, { recursive: true, force: true })
+})
+
+function setup(description: unknown, foundItem = 'Аккумулятор GP') {
+  const store = createStore(db)
+  const place = store.createPlace({ name: 'Батарейки и RC', location: 'Шкаф', hint: null })
+  const [inventoryItem] = store.addItems(place.id, [{ name: foundItem, details: null }])!
+  const vision = modelReturning(description)
+  const text = modelReturning({ matches: [{ placeId: place.id, itemIds: [inventoryItem!.id], confidence: 'exact' }] })
+  const photoSearch = { repository: createPhotoSearchRepository(db), photos: createPhotoStorage(join(dir, 'temporary')), now: () => now }
+  const opts = {
+    store, models: { vision, text }, token, corsOrigins: [], gitSha: 'test', photoWarningBytes: 1000,
+    photos: createPhotoStorage(join(dir, 'inventory')), admission: createAiAdmission(db, { userRequestLimit: 2 }), photoSearch,
+  }
+  const app = createApp(opts)
+
+  const upload = (key = 'request-1', headers = auth, bytes = jpeg, count = 1) => {
+    const form = new FormData()
+    form.set('clientRequestId', key)
+    for (let i = 0; i < count; i++) form.append('photos', new File([bytes], 'capture.jpg'))
+    return app.request('/api/photo-searches', { method: 'POST', headers, body: form })
+  }
+  const select = (id: string, candidateId: string, query?: string) => app.request(`/api/photo-searches/${id}/select`, {
+    method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ candidateId, query }),
+  })
+  return { app, opts, upload, select, vision, text, inventoryItem: inventoryItem!, place, store }
+}
+
+async function view(response: Response): Promise<PhotoSearchView> {
+  expect(response.status, await response.clone().text()).toBe(200)
+  return response.json()
+}
+
+describe('photo search routes', () => {
+  it('находит GP по чёткой цели и повторяет запрос без новой квоты, загрузки или модели', async () => {
+    const { app, upload, opts, vision, text, inventoryItem } = setup({ candidates: [gp], primaryIndex: 0 })
+    const [first, repeated] = await Promise.all([upload(), upload()])
+    const result = await view(first)
+    expect(result).toMatchObject({ state: 'results', matches: [{ items: [{ id: inventoryItem.id }] }] })
+    expect(await view(repeated)).toEqual(result)
+    const restarted = createApp(opts)
+    expect(await view(await restarted.request(`/api/photo-searches/${result.id}`, { headers: auth }))).toEqual(result)
+    expect(vision.doGenerateCalls).toHaveLength(1)
+    expect(text.doGenerateCalls).toHaveLength(1)
+    expect((await upload('request-1', auth, new Uint8Array([0xff, 0xd8, 0xff, 1]))).status).toBe(409)
+    const second = await view(await upload('request-2'))
+    expect((await upload('request-3')).status).toBe(429)
+
+    const photo = await app.request(`/api/photo-searches/${result.id}/photos/${result.photoIds[0]}`, { headers: auth })
+    expect(photo.status).toBe(200)
+    expect(photo.headers.get('cache-control')).toBe('no-store')
+    expect(new Uint8Array(await photo.arrayBuffer())).toEqual(jpeg)
+    expect((await app.request(`/api/photo-searches/${result.id}/photos/${second.photoIds[0]}`, { headers: auth })).status).toBe(404)
+    expect((await app.request(`/api/photo-searches/${result.id}/photos/${result.photoIds[0]}`)).status).toBe(401)
+  })
+
+  it('откладывает поиск до выбора приёмника и принимает исправленную фразу без нового Vision', async () => {
+    const { upload, select, vision, text, inventoryItem } = setup(receivers, 'Приёмник P6F V5')
+    const result = await view(await upload())
+    expect(result).toMatchObject({ state: 'choose', selectedId: null, matches: [] })
+    expect(result.candidates.map((candidate) => candidate.details)).toEqual(['P10F', 'P6F V5'])
+    expect(text.doGenerateCalls).toHaveLength(0)
+
+    const candidateId = result.candidates[1]!.id
+    const selected = await view(await select(result.id, candidateId))
+    expect(selected).toMatchObject({ state: 'results', selectedId: candidateId, matches: [{ items: [{ id: inventoryItem.id }] }] })
+    expect(JSON.stringify(text.doGenerateCalls[0]?.prompt)).toContain('P6F V5')
+    await view(await select(result.id, result.candidates[0]!.id, 'Приёмник P10F маркировка'))
+    expect(JSON.stringify(text.doGenerateCalls[1]?.prompt)).toContain('Приёмник P10F маркировка')
+    expect(vision.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('показывает неразборчивый кадр без текстового поиска', async () => {
+    const { upload, text } = setup({ candidates: [], primaryIndex: null })
+    expect(await view(await upload())).toMatchObject({ state: 'unreadable', matches: [], candidates: [] })
+    expect(text.doGenerateCalls).toHaveLength(0)
+  })
+
+  it('отклоняет загрузку без токена и два снимка в первом этапе', async () => {
+    const { upload, vision } = setup({ candidates: [gp], primaryIndex: 0 })
+    expect((await upload('request-1', {} as typeof auth)).status).toBe(401)
+    expect((await upload('request-1', auth, jpeg, 2)).status).toBe(400)
+    expect(vision.doGenerateCalls).toHaveLength(0)
+  })
+
+  it('разрешает читать до 29:59 и прекращает доступ на 30:00 до запуска очистки', async () => {
+    const { upload, app } = setup({ candidates: [gp], primaryIndex: 0 })
+    const result = await view(await upload())
+    const path = `/api/photo-searches/${result.id}`
+    const photoPath = `${path}/photos/${result.photoIds[0]}`
+    now = start + 29 * 60_000 + 59_000
+    expect((await app.request(photoPath, { headers: auth })).status).toBe(200)
+    now = start + 30 * 60_000
+    expect((await app.request(photoPath, { headers: auth })).status).toBe(410)
+    expect((await app.request(path, { headers: auth })).status).toBe(410)
+    expect((await upload()).status).toBe(410)
+  })
+})

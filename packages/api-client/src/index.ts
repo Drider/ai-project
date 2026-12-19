@@ -18,8 +18,10 @@ import type {
   TurnView,
   ActionView,
   SendMessageInput,
+  PhotoSearchSelection,
+  PhotoSearchView,
 } from '@gde/contracts'
-import { actionView, conversationListPage, conversationPage, conversationSummary, turnView } from '@gde/contracts'
+import { actionView, conversationListPage, conversationPage, conversationSummary, photoSearchView, turnView } from '@gde/contracts'
 import type { AppType } from '@gde/api/app'
 
 export { removeItemById, replaceItemById } from './item-state.ts'
@@ -59,6 +61,10 @@ export interface ApiClient {
   updateItem(id: number, patch: ItemPatch): Promise<Item>
   deleteItem(id: number): Promise<void>
   ask(question: string): Promise<AskMatch[]>
+  startPhotoSearch(clientRequestId: string, photo: Blob): Promise<PhotoSearchView>
+  getPhotoSearch(id: string): Promise<PhotoSearchView>
+  selectPhotoCandidate(id: string, input: PhotoSearchSelection): Promise<PhotoSearchView>
+  loadPhotoSearchPhoto(id: string, photoId: string): Promise<Blob>
   createConversation(): Promise<ConversationSummary>
   listConversations(page?: { cursor?: string; limit?: number }): Promise<ConversationListPage>
   getConversation(id: string, page?: { cursor?: string; limit?: number; afterSequence?: number }): Promise<ConversationPage>
@@ -192,6 +198,21 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     deleteItem: (id) => empty(() => rpc.api.items[':id'].$delete({ param: { id: String(id) } })),
 
     ask: async (question) => (await json<{ matches: AskMatch[] }>(() => rpc.api.ask.$post({ json: { question } }))).matches,
+
+    startPhotoSearch(clientRequestId, photo) {
+      const form = new FormData()
+      form.set('clientRequestId', clientRequestId)
+      form.set('photos', photo)
+      return validated(() => authorizedFetch(`${baseUrl}/api/photo-searches`, { method: 'POST', body: form, cache: 'no-store' }), photoSearchView)
+    },
+
+    getPhotoSearch: (id) => validated(() => authorizedFetch(`${baseUrl}/api/photo-searches/${encodeURIComponent(id)}`, { cache: 'no-store' }), photoSearchView),
+
+    selectPhotoCandidate: (id, input) => validated(() => authorizedFetch(`${baseUrl}/api/photo-searches/${encodeURIComponent(id)}/select`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), cache: 'no-store',
+    }), photoSearchView),
+
+    loadPhotoSearchPhoto: (id, photoId) => blob(() => authorizedFetch(`${baseUrl}/api/photo-searches/${encodeURIComponent(id)}/photos/${encodeURIComponent(photoId)}`, { cache: 'no-store' })),
 
     createConversation: () => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations`, { method: 'POST' }), conversationSummary),
 

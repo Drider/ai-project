@@ -4,6 +4,7 @@ import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
 import { restorePhoto } from './utils/camera'
 
 const restoredCapture = useState<{ placeId: number; photo: Blob } | null>('restored-camera-photo', () => null)
+const restoredSearchPhoto = useState<Blob | null>('restored-quick-search-photo', () => null)
 const router = useRouter()
 let restoredListener: PluginListenerHandle | null = null
 
@@ -13,8 +14,13 @@ onMounted(async () => {
     restoredListener = await App.addListener('appRestoredResult', async (event) => {
       const restored = await restorePhoto(event)
       if (!restored) return
-      restoredCapture.value = restored
-      await router.replace(`/places/${restored.placeId}`)
+      if (restored.kind === 'quick-search') {
+        restoredSearchPhoto.value = restored.photo
+        await router.replace('/')
+      } else {
+        restoredCapture.value = { placeId: restored.placeId, photo: restored.photo }
+        await router.replace(`/places/${restored.placeId}`)
+      }
     })
   } catch {
     // The listener is available only in the native Capacitor runtime.

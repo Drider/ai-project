@@ -23,7 +23,7 @@ describe('SQLite database', () => {
 
     const second = openDatabase(path)
     expect(createStore(second).listPlaces()).toHaveLength(1)
-    expect(second.pragma('user_version', { simple: true })).toBe(3)
+    expect(second.pragma('user_version', { simple: true })).toBe(4)
     expect(second.prepare('SELECT revision FROM places WHERE id = 1').get()).toEqual({ revision: 1 })
     expect(second.prepare('SELECT revision FROM items WHERE id = 1').get()).toEqual({ revision: 1 })
     expect(second.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'assistant_conversations'").get()).toEqual({ name: 'assistant_conversations' })
@@ -32,22 +32,24 @@ describe('SQLite database', () => {
     second.close()
   })
 
-  it('migrates a populated v1 database without changing its records', async () => {
-    directory = await mkdtemp(join(tmpdir(), 'gde-db-v1-'))
+  it('migrates a populated v3 database without changing its records', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'gde-db-v3-'))
     const path = join(directory, 'inventory.sqlite')
-    const legacy = openDatabase(':memory:')
-    legacy.exec('PRAGMA user_version = 1')
-    const v1 = openDatabase(path)
-    createStore(v1).createPlace({ name: 'Коробка RC', location: 'шкаф', hint: 'модель' })
-    const inserted = v1.prepare('INSERT INTO items (place_id, name, details) VALUES (1, ?, ?)').run('Шестерня', '18T')
+    const v3 = openDatabase(path)
+    v3.exec('DROP TABLE photo_search_attachments; DROP TABLE photo_search_files; DROP TABLE photo_searches; PRAGMA user_version = 3')
+    createStore(v3).createPlace({ name: 'Коробка RC', location: 'шкаф', hint: 'модель' })
+    const inserted = v3.prepare('INSERT INTO items (place_id, name, details) VALUES (1, ?, ?)').run('Шестерня', '18T')
     const itemId = Number(inserted.lastInsertRowid)
-    v1.prepare('INSERT INTO photos (place_id, file_name) VALUES (1, ?)').run('fixture.jpg')
-    v1.close()
+    v3.prepare('INSERT INTO photos (place_id, file_name) VALUES (1, ?)').run('fixture.jpg')
+    v3.prepare("INSERT INTO assistant_conversations (id, title, created_at, updated_at) VALUES ('old-chat', 'Тест', '2026-01-01', '2026-01-01')").run()
+    v3.close()
 
     const migrated = openDatabase(path)
     expect(createStore(migrated).getPlace(1)?.items).toEqual([{ id: itemId, placeId: 1, name: 'Шестерня', details: '18T' }])
     expect(createStore(migrated).getPlace(1)?.photoIds).toEqual([1])
-    expect(migrated.pragma('user_version', { simple: true })).toBe(3)
+    expect(migrated.pragma('user_version', { simple: true })).toBe(4)
+    expect(migrated.prepare('SELECT title FROM assistant_conversations WHERE id = ?').get('old-chat')).toEqual({ title: 'Тест' })
+    expect(migrated.pragma('foreign_key_check')).toEqual([])
     migrated.close()
   })
 

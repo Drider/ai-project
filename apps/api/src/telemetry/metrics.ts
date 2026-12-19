@@ -16,12 +16,12 @@ const tokens = new Map<string, number>()
 const costs = new Map<string, number>()
 const toolCalls = new Map<string, number>()
 let eventSink: ((event:Record<string,unknown>)=>void) | undefined
-const traceContext = new AsyncLocalStorage<string>()
+const traceContext = new AsyncLocalStorage<{ id: string; omitContent?: boolean }>()
 
 export function configureTelemetrySink(sink:((event:Record<string,unknown>)=>void) | undefined) { eventSink=sink }
 
-export function withTelemetryTrace<T>(traceId: string, operation: () => T): T {
-  return traceContext.run(traceId, operation)
+export function withTelemetryTrace<T>(traceId: string, operation: () => T, options?: { omitContent?: boolean }): T {
+  return traceContext.run({ id: traceId, ...options }, operation)
 }
 
 function safeLabel(value: string): string {
@@ -44,7 +44,7 @@ function record(model: string, operation: Operation, outcome: Outcome, durationS
   if (cost !== undefined) costs.set(key(model, operation), (costs.get(key(model, operation)) ?? 0) + cost)
 }
 
-export function recordAiRequest(operation: 'ask' | 'recognize' | 'assistant', outcome: 'success' | 'error' | 'rejected' | 'replayed', durationSeconds: number): void {
+export function recordAiRequest(operation: 'ask' | 'recognize' | 'assistant' | 'photo_search', outcome: 'success' | 'error' | 'rejected' | 'replayed', durationSeconds: number): void {
   const labels = key(operation, outcome)
   aiRequests.set(labels, (aiRequests.get(labels) ?? 0) + 1)
   const histogram = aiRequestDurations.get(labels) ?? { count: 0, sum: 0, buckets: buckets.map(() => 0) }
@@ -156,7 +156,7 @@ async function sendEvent(event: Record<string, unknown>, content?:EventDetails) 
 function emitModelEvent(model: string, operation: Operation, status: Outcome, startedAt: string, durationMs: number, usage?: { inputTokens?: number; outputTokens?: number }, cost?: number, content?:EventDetails, errorCode?: string) {
   const eventId = crypto.randomUUID()
   void sendEvent({
-    eventId, traceId: traceContext.getStore() ?? eventId, startedAt, finishedAt: new Date().toISOString(), source: 'service', operation, model,
+    eventId, traceId: traceContext.getStore()?.id ?? eventId, startedAt, finishedAt: new Date().toISOString(), source: 'service', operation, model,
     status, durationMs: Math.max(0, Math.round(durationMs)), inputTokens: usage?.inputTokens ?? null, outputTokens: usage?.outputTokens ?? null,
     costRub: cost ?? null, costQuality: cost === undefined ? 'unknown' : 'reported', toolName: null,
     phase: 'model_call', errorCode: errorCode ?? null, diagnosticCode: null,
@@ -217,12 +217,18 @@ function boundedCall(input: {
   })
 }
 
+function capturesModelContent(operation: Operation): boolean {
+  // Image calls can include the original bytes in either direction, including provider errors.
+  return operation !== 'recognize' && !traceContext.getStore()?.omitContent
+}
+
 export function createModelMetricsMiddleware(operation: Operation, admission?: AiAdmission) {
   return {
     specificationVersion: 'v4' as const,
     async wrapGenerate({ doGenerate, model, params }: any) {
       const started = performance.now()
       const startedAt = new Date().toISOString()
+      const captureContent = capturesModelContent(operation)
       try {
         const result = await boundedCall({ doCall: doGenerate, params, modelId: model.modelId, operation, admission })
         const usage = normalizeUsage(result.usage)
@@ -230,19 +236,20 @@ export function createModelMetricsMiddleware(operation: Operation, admission?: A
         record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage, cost)
         const rawRequest={source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params}
         const rawResponse=result.response?.body===undefined?{source:'sdk_result',content:result.content,usage:result.usage,finishReason:result.finishReason,providerMetadata:result.providerMetadata}:{source:'provider_response_body',body:result.response.body}
-        emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage, cost,{inputText:promptText(params.prompt),outputText:resultText(result.content),rawRequest:diagnosticText(rawRequest,65536),rawResponse:diagnosticText(rawResponse,65536)})
+        emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage, cost, captureContent ? {inputText:promptText(params.prompt),outputText:resultText(result.content),rawRequest:diagnosticText(rawRequest,65536),rawResponse:diagnosticText(rawResponse,65536)} : undefined)
         return result
       } catch (error) {
         record(model.modelId, operation, 'error', (performance.now() - started) / 1000)
         const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
         const rawError=error&&typeof error==='object'?error as Record<string,unknown>:{}
-        emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started, undefined, undefined, {rawRequest:diagnosticText({source:rawError.requestBodyValues===undefined?'sdk_call_parameters':'provider_request_body_values',body:rawError.requestBodyValues??params},65536),rawError:diagnosticText({name:rawError.name,message:rawError.message,statusCode:rawError.statusCode,isRetryable:rawError.isRetryable,url:rawError.url,responseBody:rawError.responseBody,cause:rawError.cause},65536)}, timedOut ? 'provider_timeout' : 'provider_error')
+        emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started, undefined, undefined, captureContent ? {rawRequest:diagnosticText({source:rawError.requestBodyValues===undefined?'sdk_call_parameters':'provider_request_body_values',body:rawError.requestBodyValues??params},65536),rawError:diagnosticText({name:rawError.name,message:rawError.message,statusCode:rawError.statusCode,isRetryable:rawError.isRetryable,url:rawError.url,responseBody:rawError.responseBody,cause:rawError.cause},65536)} : undefined, timedOut ? 'provider_timeout' : 'provider_error')
         throw error
       }
     },
     async wrapStream({ doStream, model, params }: any) {
       const started = performance.now()
       const startedAt = new Date().toISOString()
+      const captureContent = capturesModelContent(operation)
       try {
         const result = await boundedCall({ doCall: doStream, params, modelId: model.modelId, operation, admission })
         const rawParts: unknown[]=[]
@@ -250,7 +257,7 @@ export function createModelMetricsMiddleware(operation: Operation, admission?: A
         let finished=false
         const stream = result.stream.pipeThrough(new TransformStream({
           transform(part, controller) {
-            if(rawPartLength<65536) {
+            if(captureContent && rawPartLength<65536) {
               rawParts.push(part)
               rawPartLength+=JSON.stringify(part).length
             }
@@ -259,19 +266,19 @@ export function createModelMetricsMiddleware(operation: Operation, admission?: A
               const usage = normalizeUsage(part.usage ?? part.totalUsage)
               const cost = reportedCostRub(part)
               record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage, cost)
-              emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage,cost,{inputText:promptText(params.prompt),outputText:null,rawRequest:diagnosticText({source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params},65536),rawResponse:diagnosticText({source:'sdk_stream_parts',parts:rawParts},65536)})
+              emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage,cost,captureContent ? {inputText:promptText(params.prompt),outputText:null,rawRequest:diagnosticText({source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params},65536),rawResponse:diagnosticText({source:'sdk_stream_parts',parts:rawParts},65536)} : undefined)
             }
             controller.enqueue(part)
           },
           flush() {
-            if(!finished) emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started,undefined,undefined,{rawRequest:diagnosticText({source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params},65536),rawResponse:diagnosticText({source:'sdk_stream_parts',parts:rawParts},65536),rawError:'stream_ended_without_finish'},'provider_error')
+            if(!finished) emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started,undefined,undefined,captureContent ? {rawRequest:diagnosticText({source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params},65536),rawResponse:diagnosticText({source:'sdk_stream_parts',parts:rawParts},65536),rawError:'stream_ended_without_finish'} : undefined,'provider_error')
           },
         }))
         return { ...result, stream }
       } catch (error) {
         record(model.modelId, operation, 'error', (performance.now() - started) / 1000)
         const rawError=error&&typeof error==='object'?error as Record<string,unknown>:{}
-        emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started, undefined, undefined, {rawRequest:diagnosticText({source:rawError.requestBodyValues===undefined?'sdk_call_parameters':'provider_request_body_values',body:rawError.requestBodyValues??params},65536),rawError:diagnosticText({name:rawError.name,message:rawError.message,statusCode:rawError.statusCode,isRetryable:rawError.isRetryable,url:rawError.url,responseBody:rawError.responseBody,cause:rawError.cause},65536)}, 'provider_error')
+        emitModelEvent(model.modelId, operation, 'error', startedAt, performance.now() - started, undefined, undefined, captureContent ? {rawRequest:diagnosticText({source:rawError.requestBodyValues===undefined?'sdk_call_parameters':'provider_request_body_values',body:rawError.requestBodyValues??params},65536),rawError:diagnosticText({name:rawError.name,message:rawError.message,statusCode:rawError.statusCode,isRetryable:rawError.isRetryable,url:rawError.url,responseBody:rawError.responseBody,cause:rawError.cause},65536)} : undefined, 'provider_error')
         throw error
       }
     },
@@ -282,7 +289,7 @@ export function recordEmbeddingMetrics(model: string, outcome: Outcome, duration
   record(model, 'embedding', outcome, durationSeconds, inputTokens === undefined ? undefined : { inputTokens, totalTokens: inputTokens }, cost)
   const eventId = crypto.randomUUID()
   const now = new Date().toISOString()
-  void sendEvent({ eventId, traceId: traceContext.getStore() ?? eventId, startedAt: now, finishedAt: now, source: 'service', operation: 'embedding', model, status: outcome, durationMs: Math.round(durationSeconds * 1000), inputTokens: inputTokens ?? null, outputTokens: null, costRub: cost ?? null, costQuality: cost === undefined ? 'unknown' : 'reported', toolName: null, phase: 'embedding_call', errorCode: outcome === 'error' ? 'embedding_error' : null, diagnosticCode: null })
+  void sendEvent({ eventId, traceId: traceContext.getStore()?.id ?? eventId, startedAt: now, finishedAt: now, source: 'service', operation: 'embedding', model, status: outcome, durationMs: Math.round(durationSeconds * 1000), inputTokens: inputTokens ?? null, outputTokens: null, costRub: cost ?? null, costQuality: cost === undefined ? 'unknown' : 'reported', toolName: null, phase: 'embedding_call', errorCode: outcome === 'error' ? 'embedding_error' : null, diagnosticCode: null })
 }
 
 export function recordToolMetrics(name: string, outcome: string, durationSeconds: number, traceId?: string, errorCode?: string, input?: unknown, output?: unknown) {
@@ -296,7 +303,7 @@ export function recordToolMetrics(name: string, outcome: string, durationSeconds
   durations.set(histogramKey, histogram)
   const eventId = crypto.randomUUID()
   const timestamp = new Date().toISOString()
-  void sendEvent({ eventId, traceId: traceId ?? traceContext.getStore() ?? eventId, startedAt: timestamp, finishedAt: timestamp, source: 'service', operation: 'tool', model: 'none', status: outcome, durationMs: Math.round(durationSeconds*1000), inputTokens: null, outputTokens: null, costRub: null, costQuality: 'unknown', toolName: name, phase: 'tool_execution', errorCode: errorCode ?? null, diagnosticCode: null }, { inputText: diagnosticText(input), outputText: diagnosticText(output),rawRequest:diagnosticText(input,65536),rawResponse:diagnosticText(output,65536) })
+  void sendEvent({ eventId, traceId: traceId ?? traceContext.getStore()?.id ?? eventId, startedAt: timestamp, finishedAt: timestamp, source: 'service', operation: 'tool', model: 'none', status: outcome, durationMs: Math.round(durationSeconds*1000), inputTokens: null, outputTokens: null, costRub: null, costQuality: 'unknown', toolName: name, phase: 'tool_execution', errorCode: errorCode ?? null, diagnosticCode: null }, { inputText: diagnosticText(input), outputText: diagnosticText(output),rawRequest:diagnosticText(input,65536),rawResponse:diagnosticText(output,65536) })
 }
 
 export function recordAssistantFailure(input: {

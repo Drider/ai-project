@@ -2,6 +2,7 @@
 import type { AskMatch } from '@gde/contracts'
 
 const props = defineProps<{ matches: AskMatch[]; loading?: boolean }>()
+const possibleHeadingId = useId()
 const exactMatches = computed(() => props.matches.filter((match) => match.confidence === 'exact'))
 const possibleMatches = computed(() => props.matches.filter((match) => match.confidence === 'possible'))
 </script>
@@ -22,8 +23,8 @@ const possibleMatches = computed(() => props.matches.filter((match) => match.con
         <li v-for="item in match.items" :key="item.id"><strong>{{ item.name }}</strong><span v-if="item.details"> — {{ item.details }}</span></li>
       </ul>
     </article>
-    <section v-if="possibleMatches.length" aria-labelledby="possible-heading" class="stack">
-      <h2 id="possible-heading" class="section-heading">Возможно, здесь</h2>
+    <section v-if="possibleMatches.length" :aria-labelledby="possibleHeadingId" class="stack">
+      <h2 :id="possibleHeadingId" class="section-heading">Возможно, здесь</h2>
       <article v-for="match in possibleMatches" :key="match.place.id" class="result-card">
         <div class="result-heading">
           <div><h3>{{ match.place.name }}</h3><p>{{ match.place.location }}</p></div>

@@ -22,6 +22,8 @@ import { createIndexer } from './rag/indexer.ts'
 import { createTelemetryOutbox } from './telemetry/outbox.ts'
 import { configureTelemetrySink } from './telemetry/metrics.ts'
 import { createAiAdmission } from './llm/admission.ts'
+import { createPhotoSearchRepository } from './photo-search/repository.ts'
+import { createPhotoSearchCleanup } from './photo-search/cleanup.ts'
 
 const env = readEnv()
 await mkdir(env.dataDir, { recursive: true })
@@ -49,6 +51,15 @@ const telemetryTimer=setInterval(()=>{
   }).finally(()=>{flushing=false})
 },1000)
 const photos = createPhotoStorage(join(env.dataDir, 'photos'))
+// Backups cover the permanent photos directory; quick searches have their own storage.
+const temporaryPhotos = createPhotoStorage(join(env.dataDir, 'photo-search-files'))
+const photoSearchRepository = createPhotoSearchRepository(db)
+const photoCleanup = createPhotoSearchCleanup(photoSearchRepository, temporaryPhotos)
+function cleanTemporaryPhotos() {
+  return photoCleanup.run().catch(() => console.warn('Не удалось очистить временные снимки поиска.'))
+}
+await cleanTemporaryPhotos()
+const photoCleanupTimer = setInterval(() => { void cleanTemporaryPhotos() }, 60_000)
 const index = createRagIndexStore(db)
 const queries = createInventoryQueries(db)
 const repository = createAssistantRepository(db, { now: () => new Date().toISOString() })
@@ -88,6 +99,7 @@ const app = createApp({
   corsOrigins: env.corsOrigins,
   gitSha: env.gitSha,
   photoWarningBytes: env.photoStorageWarningBytes,
+  photoSearch: { repository: photoSearchRepository, photos: temporaryPhotos },
   assistant: { ...assistantDependencies, admission },
   admission,
 })
@@ -105,9 +117,11 @@ function shutdown() {
     const serverClosed = new Promise<void>((resolve) => server.close(() => resolve()))
     await assistantWorker?.stop()
     clearInterval(telemetryTimer)
+    clearInterval(photoCleanupTimer)
     await telemetry.flush().catch(()=>0)
     telemetry.close()
     await serverClosed
+    await cleanTemporaryPhotos()
     db.close()
   })()
   return shutdownPromise

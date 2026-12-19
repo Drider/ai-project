@@ -26,7 +26,7 @@ describe('camera recovery', () => {
       format: 'jpeg',
     }))
 
-    expect(result?.placeId).toBe(7)
+    expect(result).toMatchObject({ kind: 'place', placeId: 7 })
     expect(result?.photo.type).toBe('image/jpeg')
     expect(result?.photo.size).toBe(4)
     expect(localStorage.getItem('gde-pending-place')).toBeNull()
@@ -45,4 +45,16 @@ describe('camera recovery', () => {
     await expect(takePhoto(7)).resolves.toBeNull()
     expect(localStorage.getItem('gde-pending-place')).toBeNull()
   })
+})
+
+it('после выгрузки приложения возвращает снимок быстрому поиску и не прикрепляет его к коробке', async () => {
+  localStorage.clear()
+  const { takeQuickSearchPhoto } = await import('./camera')
+  vi.mocked(Camera.getPhoto).mockImplementationOnce(() => new Promise(() => {}))
+  localStorage.setItem('gde-pending-place', '7')
+  void takeQuickSearchPhoto()
+
+  const event = restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' })
+  await expect(restorePhoto(event)).resolves.toEqual({ kind: 'quick-search', photo: expect.any(Blob) })
+  await expect(restorePhoto(event)).resolves.toBeNull()
 })

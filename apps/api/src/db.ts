@@ -2,7 +2,9 @@ import Database from 'better-sqlite3'
 import { migrateAssistantSchema } from './migrations/002-assistant.ts'
 import { migrateAiControlsSchema } from './migrations/003-ai-controls.ts'
 
-const CURRENT_SCHEMA_VERSION = 3
+import { migratePhotoSearchSchema } from './migrations/004-photo-search.ts'
+
+const CURRENT_SCHEMA_VERSION = 4
 
 export function openDatabase(path: string): Database.Database {
   const db = new Database(path)
@@ -54,6 +56,10 @@ export function openDatabase(path: string): Database.Database {
     if (currentVersion < 3) {
       migrateAiControlsSchema(db)
       db.pragma('user_version = 3')
+    }
+    if (currentVersion < 4) {
+      migratePhotoSearchSchema(db)
+      db.pragma('user_version = 4')
     }
   })
   migrate()

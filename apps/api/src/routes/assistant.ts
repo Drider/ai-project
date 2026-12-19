@@ -29,7 +29,7 @@ function parseId(value: string): string | null { return z.string().uuid().safePa
 
 export function createAssistantRoutes(deps: AssistantRouteDeps = { enabled: false }) {
   const api = new Hono()
-  api.use('*', async (c, next) => {
+  api.use('/assistant/*', async (c, next) => {
     if (!deps.enabled || !deps.repository || !deps.actions) return c.json(disabled, 503)
     await next()
   })

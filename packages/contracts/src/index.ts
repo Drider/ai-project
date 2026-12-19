@@ -138,6 +138,7 @@ export const apiError = z.object({
     'idempotency_conflict',
     'action_conflict',
     'action_expired',
+    'photo_search_expired',
     'assistant_failed',
     'turn_interrupted',
     'internal',
@@ -147,3 +148,4 @@ export const apiError = z.object({
 export type ApiError = z.infer<typeof apiError>
 
 export * from './assistant.ts'
+export * from './photo-search.ts'

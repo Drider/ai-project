@@ -13,6 +13,10 @@ import type { Store } from './store.ts'
 import { createAssistantRoutes, type AssistantRouteDeps } from './routes/assistant.ts'
 import { renderMetrics } from './telemetry/metrics.ts'
 import type { createAiAdmission } from './llm/admission.ts'
+import { createInventoryLookup } from './llm/search-inventory.ts'
+import type { PhotoSearchRepository } from './photo-search/repository.ts'
+import { createPhotoSearchService } from './photo-search/service.ts'
+import { createPhotoSearchRoutes } from './routes/photo-search.ts'
 
 type AiAdmission = ReturnType<typeof createAiAdmission>
 
@@ -26,6 +30,7 @@ export interface AppDeps {
   photoWarningBytes: number
   assistant?: AssistantRouteDeps
   admission?: AiAdmission
+  photoSearch?: { repository: PhotoSearchRepository; photos: PhotoStorage; now?: () => number }
 }
 
 export function createApp(deps: AppDeps) {
@@ -33,6 +38,10 @@ export function createApp(deps: AppDeps) {
     error: 'unauthorized' as const,
     message: 'Токен доступа неверен или отсутствует.',
   }
+  const searchInventory = createInventoryLookup(deps.store, deps.models, deps.admission)
+  const photoSearch = deps.photoSearch && createPhotoSearchService({
+    ...deps.photoSearch, store: deps.store, models: deps.models, admission: deps.admission, searchInventory,
+  })
   const api = new Hono()
     .get('/health', (c) => c.json({ status: 'ok' as const, sha: deps.gitSha }))
     .use('*', bearerAuth({
@@ -45,8 +54,9 @@ export function createApp(deps: AppDeps) {
     .route('/', createItemRoutes(deps.store))
     .route('/', createPhotoRoutes(deps.store, deps.photos))
     .route('/', createStorageRoutes(deps.photos, deps.photoWarningBytes))
-    .route('/', createAskRoutes(deps.store, deps.models, deps.admission))
+    .route('/', createAskRoutes(deps.store, searchInventory, deps.admission))
     .route('/', createAssistantRoutes(deps.assistant))
+    .route('/', createPhotoSearchRoutes(photoSearch, deps.admission))
 
   return new Hono()
     .get('/metrics', (c) => {
@@ -106,7 +116,8 @@ export function createApp(deps: AppDeps) {
     .route('/api', api)
     .onError((error, c) => {
       if (error instanceof HTTPException) return error.getResponse()
-      console.error('Необработанная ошибка API:', { name: error?.name ?? 'UnknownError', path: c.req.path })
+      const path = c.req.path.startsWith('/api/photo-searches/') ? '/api/photo-searches' : c.req.path
+      console.error('Необработанная ошибка API:', { name: error?.name ?? 'UnknownError', path })
       return c.json({ error: 'internal' as const, message: 'Внутренняя ошибка сервера.' }, 500)
     })
 }

@@ -4,6 +4,9 @@ import { basename, extname, join } from 'node:path'
 
 export type ImageType = 'image/jpeg' | 'image/png' | 'image/webp'
 
+export const MAX_PHOTO_BYTES = 10 * 1024 * 1024
+export const MAX_PHOTO_REQUEST_BYTES = MAX_PHOTO_BYTES + 100 * 1024
+
 const EXTENSIONS: Record<ImageType, string> = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
@@ -57,12 +60,30 @@ function safePath(dir: string, fileName: string): string {
   return join(dir, fileName)
 }
 
-export function createPhotoStorage(dir: string): PhotoStorage {
+export function createPhotoStorage(dir: string): PhotoStorage & { listNames(): Promise<string[]> } {
+  async function listNames() {
+    try {
+      const entries = await readdir(dir, { withFileTypes: true })
+      return entries.filter((entry) => entry.isFile()).map((entry) => entry.name)
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+      throw error
+    }
+  }
+
   return {
     async save(bytes, type) {
       await mkdir(dir, { recursive: true })
       const fileName = `${randomUUID()}${EXTENSIONS[type]}`
-      await writeFile(safePath(dir, fileName), bytes, { flag: 'wx', mode: 0o600 })
+      const path = safePath(dir, fileName)
+      try {
+        await writeFile(path, bytes, { flag: 'wx', mode: 0o600 })
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+          await rm(path, { force: true }).catch(() => undefined)
+        }
+        throw error
+      }
       return fileName
     },
 
@@ -76,17 +97,10 @@ export function createPhotoStorage(dir: string): PhotoStorage {
       await rm(safePath(dir, fileName), { force: true })
     },
 
+    listNames,
     async getUsedBytes() {
-      let entries
-      try {
-        entries = await readdir(dir, { withFileTypes: true })
-      } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return 0
-        throw error
-      }
-
-      const sizes = await Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
-        const stats = await lstat(safePath(dir, entry.name))
+      const sizes = await Promise.all((await listNames()).map(async (name) => {
+        const stats = await lstat(safePath(dir, name))
         return stats.size
       }))
       return sizes.reduce((total, size) => total + size, 0)

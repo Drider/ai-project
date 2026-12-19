@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, stat } from 'node:fs/promises'
+import { mkdir, rm, stat } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -40,6 +40,18 @@ export function verifyDatabaseBackup(path: string): BackupSummary {
   } finally { db.close() }
 }
 
+function removeTemporaryPhotoSearches(path: string) {
+  const db = new Database(path, { fileMustExist: true })
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'photo_searches'").get()) return
+    db.pragma('secure_delete = ON')
+    db.transaction(() => {
+      db.exec('DELETE FROM photo_search_attachments; DELETE FROM photo_search_files; DELETE FROM photo_searches;')
+    })()
+    db.exec('VACUUM')
+  } finally { db.close() }
+}
+
 export async function createDatabaseBackup(sourcePath: string, destinationDirectory: string): Promise<BackupSummary> {
   const source = resolve(sourcePath)
   const destination = resolve(destinationDirectory)
@@ -49,8 +61,14 @@ export async function createDatabaseBackup(sourcePath: string, destinationDirect
   const stamp = new Date().toISOString().replaceAll(':', '').replaceAll('-', '').replaceAll('.', '')
   const target = join(destination, 'inventory-' + stamp + '-' + randomUUID() + '.sqlite')
   const db = new Database(source, { readonly: true, fileMustExist: true })
-  try { await db.backup(target) }
-  finally { db.close() }
+  try {
+    try { await db.backup(target) }
+    finally { db.close() }
+    removeTemporaryPhotoSearches(target)
+  } catch (error) {
+    await rm(target, { force: true })
+    throw error
+  }
 
   // Verify with a separate Node process so the copy is independently opened after backup completion.
   const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--verify', target], {
