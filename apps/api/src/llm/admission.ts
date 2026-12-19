@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { LlmError } from './errors.ts'
+import { reportedCostRub } from './pricing.ts'
 
 const MICRO_RUB = 1_000_000
 const MOSCOW_OFFSET_MS = 3 * 60 * 60 * 1000
@@ -56,19 +57,6 @@ function moscowDay(date: Date): string {
 function nextMoscowMidnight(date: Date): string {
   const day = moscowDay(date)
   return new Date(Date.parse(`${day}T00:00:00+03:00`) + 86_400_000).toISOString()
-}
-
-function reportedCost(value: unknown, depth = 0): number | undefined {
-  if (!value || typeof value !== 'object' || depth > 5) return undefined
-  for (const [key, candidate] of Object.entries(value)) {
-    if (/^(?:cost_rub|costRub)$/iu.test(key) && (typeof candidate === 'number' || typeof candidate === 'string')) {
-      const cost = Number(candidate)
-      if (Number.isFinite(cost) && cost >= 0) return cost
-    }
-    const nested = reportedCost(candidate, depth + 1)
-    if (nested !== undefined) return nested
-  }
-  return undefined
 }
 
 function isTransient(error: unknown): boolean {
@@ -246,7 +234,7 @@ export function createAiAdmission(db: Database.Database, config: AdmissionConfig
           })
           try {
             const result = await Promise.race([input.run(controller.signal), aborted])
-            const reported = reportedCost(result)
+            const reported = reportedCostRub(result)
             const estimated = reported === undefined ? input.estimateCost?.(result) : undefined
             const usage = result && typeof result === 'object' && 'usage' in result ? (result as { usage?: unknown }).usage : undefined
             const tokenCount = (value: unknown) => value && typeof value === 'object' && 'total' in value && typeof (value as { total?: unknown }).total === 'number'

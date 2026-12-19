@@ -4,7 +4,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { LlmError, toLlmError } from './errors.ts'
 import { recordEmbeddingMetrics } from '../telemetry/metrics.ts'
 import type { createAiAdmission } from './admission.ts'
-import { estimateCostRub, estimateTextTokens } from './pricing.ts'
+import { estimateCostRub, estimateTextTokens, reportedCostRub } from './pricing.ts'
 import { createHash } from 'node:crypto'
 
 export interface EmbeddingClient {
@@ -45,9 +45,10 @@ export function createEmbeddingClient(config: { baseURL?: string; apiKey?: strin
                 run,
               })
         }
-        const { embeddings, usage, providerMetadata } = config.admission
-          ? (await config.admission.getOrLoad(cacheKey, load, signal)).value
-          : await load()
+        const { value, hit } = config.admission
+          ? await config.admission.getOrLoad(cacheKey, load, signal)
+          : { value: await load(), hit: false }
+        const { embeddings, usage } = value
         const dimensions = embeddings[0]?.length
         if (embeddings.length !== texts.length || !dimensions) throw new Error('Invalid embedding count')
         for (const vector of embeddings) {
@@ -55,8 +56,7 @@ export function createEmbeddingClient(config: { baseURL?: string; apiKey?: strin
             throw new Error('Invalid embedding vector')
           }
         }
-        const cost = Object.values(providerMetadata ?? {}).flatMap((metadata) => Object.entries(metadata)).find(([name]) => /^(cost_rub|costRub)$/iu.test(name))?.[1]
-        recordEmbeddingMetrics(model, 'success', (performance.now() - started) / 1000, usage.tokens, typeof cost === 'number' ? cost : undefined)
+        if (!hit) recordEmbeddingMetrics(model, 'success', (performance.now() - started) / 1000, usage.tokens, reportedCostRub(value))
         return embeddings
       } catch (error) {
         recordEmbeddingMetrics(model, 'error', (performance.now() - started) / 1000)

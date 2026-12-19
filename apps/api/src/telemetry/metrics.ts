@@ -1,7 +1,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { createAiAdmission } from '../llm/admission.ts'
-import { estimateCostRub, estimateTextTokens } from '../llm/pricing.ts'
+import { estimateCostRub, estimateTextTokens, reportedCostRub } from '../llm/pricing.ts'
 
 type Operation = 'assistant' | 'ask' | 'recognize' | 'embedding'
 type Outcome = 'success' | 'error'
@@ -29,19 +29,6 @@ function safeLabel(value: string): string {
 }
 
 function key(...parts: string[]): string { return parts.map(safeLabel).join('\u0000') }
-
-function findReportedCost(value: unknown, depth = 0): number | undefined {
-  if (!value || typeof value !== 'object' || depth > 4) return undefined
-  for (const [name, candidate] of Object.entries(value)) {
-    if (/^(cost_rub|costRub)$/iu.test(name) && (typeof candidate === 'number' || typeof candidate === 'string')) {
-      const parsed = Number(candidate)
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed
-    }
-    const nested = findReportedCost(candidate, depth + 1)
-    if (nested !== undefined) return nested
-  }
-  return undefined
-}
 
 function record(model: string, operation: Operation, outcome: Outcome, durationSeconds: number, usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number }, cost?: number) {
   const labels = key(model, operation, outcome)
@@ -239,10 +226,11 @@ export function createModelMetricsMiddleware(operation: Operation, admission?: A
       try {
         const result = await boundedCall({ doCall: doGenerate, params, modelId: model.modelId, operation, admission })
         const usage = normalizeUsage(result.usage)
-        record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage, findReportedCost(result.providerMetadata))
+        const cost = reportedCostRub(result)
+        record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage, cost)
         const rawRequest={source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params}
         const rawResponse=result.response?.body===undefined?{source:'sdk_result',content:result.content,usage:result.usage,finishReason:result.finishReason,providerMetadata:result.providerMetadata}:{source:'provider_response_body',body:result.response.body}
-        emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage, findReportedCost(result.providerMetadata),{inputText:promptText(params.prompt),outputText:resultText(result.content),rawRequest:diagnosticText(rawRequest,65536),rawResponse:diagnosticText(rawResponse,65536)})
+        emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage, cost,{inputText:promptText(params.prompt),outputText:resultText(result.content),rawRequest:diagnosticText(rawRequest,65536),rawResponse:diagnosticText(rawResponse,65536)})
         return result
       } catch (error) {
         record(model.modelId, operation, 'error', (performance.now() - started) / 1000)
@@ -268,9 +256,10 @@ export function createModelMetricsMiddleware(operation: Operation, admission?: A
             }
             if (part.type === 'finish') {
               finished=true
-              const usage = normalizeUsage(part.totalUsage)
-              record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage)
-              emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage,undefined,{inputText:promptText(params.prompt),outputText:null,rawRequest:diagnosticText({source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params},65536),rawResponse:diagnosticText({source:'sdk_stream_parts',parts:rawParts},65536)})
+              const usage = normalizeUsage(part.usage ?? part.totalUsage)
+              const cost = reportedCostRub(part)
+              record(model.modelId, operation, 'success', (performance.now() - started) / 1000, usage, cost)
+              emitModelEvent(model.modelId, operation, 'success', startedAt, performance.now() - started, usage,cost,{inputText:promptText(params.prompt),outputText:null,rawRequest:diagnosticText({source:result.request?.body===undefined?'sdk_call_parameters':'provider_request_body',body:result.request?.body??params},65536),rawResponse:diagnosticText({source:'sdk_stream_parts',parts:rawParts},65536)})
             }
             controller.enqueue(part)
           },
