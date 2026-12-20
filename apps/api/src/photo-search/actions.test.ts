@@ -34,13 +34,16 @@ async function setup() {
   const storedPhotos = await searches.savePhotos(search.id, sourcePhotos, [{ bytes: jpeg, mediaType: 'image/jpeg' }])
   const candidate = { id: randomUUID(), name: 'Щипцы', details: 'Синие ручки', photoIndexes: [0] }
   searches.describe(search.id, { candidates: [candidate], primaryId: candidate.id })
-  searches.select(search.id, { candidateId: candidate.id, query: 'Щипцы синие ручки', matches: [] })
+  searches.select(search.id, { candidateId: candidate.id, query: 'Щипцы синие ручки', matches: [{ placeId: place.id, itemIds: [item.id], confidence: 'exact' }] })
   const actions = createPhotoActionService({ db, inventory, searches, sourcePhotos, itemPhotos, assistantRepository, clock: { now: () => new Date(now).toISOString() } })
   const input = (overrides: Partial<{ clientRequestId: string; candidateId: string; placeId: number; name: string; details: string | null; photoIds: string[] }> = {}) => ({
     clientRequestId: randomUUID(), candidateId: candidate.id, placeId: place.id, name: candidate.name, details: candidate.details,
     photoIds: [storedPhotos[0]!.id], ...overrides,
   })
-  return { db, store, inventory, searches, sourcePhotos, itemPhotos, assistantRepository, actions, place, item, search, candidate, storedPhotos, input, setNow: (value: number) => { now = value } }
+  const updateInput = (overrides: Partial<{ clientRequestId: string; candidateId: string; itemId: number; name: string; details: string | null; photoIds: string[] }> = {}) => ({
+    mode: 'update' as const, clientRequestId: randomUUID(), candidateId: candidate.id, itemId: item.id, photoIds: [], ...overrides,
+  })
+  return { db, store, inventory, searches, sourcePhotos, itemPhotos, assistantRepository, actions, place, item, search, candidate, storedPhotos, input, updateInput, setNow: (value: number) => { now = value } }
 }
 
 afterEach(async () => {
@@ -210,5 +213,97 @@ describe('photo item actions', () => {
     expect(await fixture.itemPhotos.getUsedBytes()).toBe(jpeg.byteLength)
     expect(await fixture.sourcePhotos.getUsedBytes()).toBe(0)
     expect(fixture.actions.getPhotoAction(action.id)).toBeNull()
+  })
+
+  it('adds only selected photos to an existing matching item', async () => {
+    const fixture = await setup()
+    const action = fixture.actions.preparePhotoAction(fixture.search.id, fixture.updateInput({ photoIds: [fixture.storedPhotos[0]!.id] }))
+
+    expect(action).toMatchObject({ type: 'update_photo_item', status: 'pending', preview: { operation: 'update_photo_item', item: { id: fixture.item.id, name: 'Старый предмет', details: null, photoIds: [] }, photoIds: [fixture.storedPhotos[0]!.id] } })
+    const committed = (await fixture.actions.decidePhotoAction(action.id, 'confirm'))!
+
+    expect(committed.status).toBe('committed')
+    expect(committed.receipt).toMatchObject({ itemId: fixture.item.id, photoIds: [expect.any(Number)] })
+    expect(fixture.store.getPlace(fixture.place.id)?.items).toEqual([{ id: fixture.item.id, placeId: fixture.place.id, name: 'Старый предмет', details: null, photoIds: committed.receipt?.photoIds }])
+    expect(await fixture.itemPhotos.listNames()).toHaveLength(1)
+  })
+
+  it('updates characteristics while preserving the existing user note', async () => {
+    const fixture = await setup()
+    fixture.store.updateItem(fixture.item.id, { details: 'Найдено в коробке' })
+    const nextDetails = 'Найдено в коробке. Маркировка P10F.'
+    const action = fixture.actions.preparePhotoAction(fixture.search.id, fixture.updateInput({ details: nextDetails }))
+    const committed = (await fixture.actions.decidePhotoAction(action.id, 'confirm'))!
+
+    expect(action.preview).toMatchObject({ item: { details: 'Найдено в коробке' }, after: { details: nextDetails }, photoIds: [] })
+    expect(committed.status).toBe('committed')
+    expect(fixture.store.getPlace(fixture.place.id)?.items[0]).toMatchObject({ id: fixture.item.id, name: 'Старый предмет', details: nextDetails, photoIds: [] })
+    expect(await fixture.itemPhotos.listNames()).toHaveLength(0)
+  })
+
+  it('updates characteristics and adds a selected photo in one confirmation', async () => {
+    const fixture = await setup()
+    const action = fixture.actions.preparePhotoAction(fixture.search.id, fixture.updateInput({
+      name: 'Приёмник P10F', details: 'Сохраняет старую заметку; маркировка P10F.', photoIds: [fixture.storedPhotos[0]!.id],
+    }))
+    const committed = (await fixture.actions.decidePhotoAction(action.id, 'confirm'))!
+
+    expect(committed.status).toBe('committed')
+    expect(fixture.store.getPlace(fixture.place.id)?.items).toHaveLength(1)
+    expect(fixture.store.getPlace(fixture.place.id)?.items[0]).toMatchObject({ name: 'Приёмник P10F', details: 'Сохраняет старую заметку; маркировка P10F.', photoIds: [expect.any(Number)] })
+  })
+
+  it('does not attach the same source photo to an item twice', async () => {
+    const fixture = await setup()
+    const photoId = fixture.storedPhotos[0]!.id
+    const first = fixture.actions.preparePhotoAction(fixture.search.id, fixture.updateInput({ photoIds: [photoId] }))
+    await fixture.actions.decidePhotoAction(first.id, 'confirm')
+
+    const second = fixture.actions.preparePhotoAction(fixture.search.id, fixture.updateInput({ details: 'Теперь записана маркировка P10F.', photoIds: [photoId] }))
+    expect(second.preview).toMatchObject({ photoIds: [], alreadyAttachedPhotoIds: [photoId] })
+    const committed = (await fixture.actions.decidePhotoAction(second.id, 'confirm'))!
+
+    expect(committed.status).toBe('committed')
+    expect(fixture.store.getPlace(fixture.place.id)?.items[0]).toMatchObject({ details: 'Теперь записана маркировка P10F.', photoIds: [expect.any(Number)] })
+    expect(await fixture.itemPhotos.listNames()).toHaveLength(1)
+  })
+
+  it('does not duplicate a matching item photo migrated without source metadata', async () => {
+    const fixture = await setup()
+    const oldFile = await fixture.itemPhotos.save(jpeg, 'image/jpeg')
+    fixture.db.prepare('INSERT INTO item_photos (item_id, file_name) VALUES (?, ?)').run(fixture.item.id, oldFile)
+    const action = fixture.actions.preparePhotoAction(fixture.search.id, fixture.updateInput({ details: 'Маркировка P10F.', photoIds: [fixture.storedPhotos[0]!.id] }))
+
+    const committed = (await fixture.actions.decidePhotoAction(action.id, 'confirm'))!
+
+    expect(committed.status).toBe('committed')
+    expect(fixture.store.getPlace(fixture.place.id)?.items[0]?.photoIds).toHaveLength(1)
+    expect(await fixture.itemPhotos.listNames()).toHaveLength(1)
+  })
+
+  it('requires a new confirmation after the item moves', async () => {
+    const fixture = await setup()
+    const target = fixture.store.createPlace({ name: 'Новая коробка', location: 'Нижняя полка', hint: null })
+    const action = fixture.actions.preparePhotoAction(fixture.search.id, fixture.updateInput({ details: 'Маркировка P10F.', photoIds: [fixture.storedPhotos[0]!.id] }))
+    fixture.store.updateItem(fixture.item.id, { placeId: target.id })
+
+    const conflicted = (await fixture.actions.decidePhotoAction(action.id, 'confirm'))!
+
+    expect(conflicted.status).toBe('conflict')
+    expect(conflicted.error).toMatchObject({ code: 'action_conflict', current: { item: { id: fixture.item.id, placeId: target.id }, place: { id: target.id } } })
+    expect(fixture.store.getPlace(target.id)?.items[0]).toMatchObject({ name: 'Старый предмет', details: null, photoIds: [] })
+    expect(await fixture.itemPhotos.listNames()).toHaveLength(0)
+    const retried = fixture.actions.preparePhotoAction(fixture.search.id, fixture.updateInput({ details: 'Маркировка P10F.' }))
+    expect(retried).toMatchObject({ status: 'pending', preview: { place: { id: target.id }, item: { id: fixture.item.id, placeId: target.id } } })
+  })
+
+  it('cancels enrichment without changing the existing record', async () => {
+    const fixture = await setup()
+    const action = fixture.actions.preparePhotoAction(fixture.search.id, fixture.updateInput({ details: 'Маркировка P10F.', photoIds: [fixture.storedPhotos[0]!.id] }))
+    const rejected = (await fixture.actions.decidePhotoAction(action.id, 'reject'))!
+
+    expect(rejected.status).toBe('rejected')
+    expect(fixture.store.getPlace(fixture.place.id)?.items).toMatchObject([{ id: fixture.item.id, name: 'Старый предмет', details: null, photoIds: [] }])
+    expect(await fixture.itemPhotos.listNames()).toHaveLength(0)
   })
 })

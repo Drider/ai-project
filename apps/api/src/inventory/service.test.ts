@@ -67,4 +67,19 @@ describe('InventoryService revisions', () => {
     expect(db.prepare('SELECT revision FROM places ORDER BY id').all()).toEqual([{ revision: 2 }, { revision: 2 }])
     db.close()
   })
+
+  it('does not attach the same photo content to an item twice across searches', () => {
+    const db = openDatabase(':memory:')
+    const service = createInventoryService(db)
+    db.prepare('INSERT INTO places (name, location) VALUES (?, ?)').run('Коробка', 'полка')
+    db.prepare('INSERT INTO items (place_id, name) VALUES (1, ?)').run('Приёмник')
+    const first = service.updateItemWithPhotos(1, {}, [{ fileName: 'first.jpg', sourceSearchId: 'search-a', sourcePhotoId: 'photo-a', contentHash: 'same-content' }])!
+    const repeated = service.updateItemWithPhotos(1, {}, [{ fileName: 'second.jpg', sourceSearchId: 'search-b', sourcePhotoId: 'photo-b', contentHash: 'same-content' }])!
+
+    expect(repeated.item.photoIds).toEqual(first.item.photoIds)
+    expect(repeated.addedPhotoIds).toEqual([])
+    expect(db.prepare('SELECT COUNT(*) AS count FROM item_photos WHERE item_id=1').get()).toEqual({ count: 1 })
+    expect(db.prepare('SELECT revision FROM items WHERE id=1').get()).toEqual({ revision: 2 })
+    db.close()
+  })
 })

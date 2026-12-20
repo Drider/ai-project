@@ -69,7 +69,7 @@ const warning = computed(() => {
     </div>
     <p v-if="part.answer">{{ part.answer }}</p>
     <AskResults v-if="part.matches.length" :matches="part.matches" />
-    <PhotoItemPreview v-if="part.state === 'results' && selectedCandidate && part.searchId" :search-id="part.searchId" :candidate="selectedCandidate" :photo-ids="part.photoIds" :conversation-id="event.conversationId" @prepared="emit('photoActionPrepared')" />
+    <PhotoItemPreview v-if="part.state === 'results' && selectedCandidate && part.searchId" :search-id="part.searchId" :candidate="selectedCandidate" :photo-ids="part.photoIds" :matches="part.matches" :conversation-id="event.conversationId" @prepared="emit('photoActionPrepared')" />
     <p v-if="part.state === 'unreadable'">Предметы на снимке не удалось различить.</p>
     <p v-else-if="part.state === 'choose'">Для этого поиска ещё нужно выбрать предмет.</p>
     <p v-else-if="part.state === 'results' && !part.matches.length">В каталоге не нашлось похожих вещей.</p>

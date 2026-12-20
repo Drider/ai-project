@@ -7,8 +7,9 @@ import { migratePhotoSearchQuestionSchema } from './migrations/005-photo-search-
 import { migrateConversationPhotosSchema } from './migrations/006-conversation-photos.ts'
 import { migrateItemPhotosSchema } from './migrations/007-item-photos.ts'
 import { migratePhotoFileDeletionsSchema } from './migrations/008-photo-file-deletions.ts'
+import { migratePhotoItemUpdatesSchema } from './migrations/009-photo-item-updates.ts'
 
-const CURRENT_SCHEMA_VERSION = 8
+const CURRENT_SCHEMA_VERSION = 9
 
 export function openDatabase(path: string): Database.Database {
   const db = new Database(path)
@@ -80,6 +81,10 @@ export function openDatabase(path: string): Database.Database {
     if (currentVersion < 8) {
       migratePhotoFileDeletionsSchema(db)
       db.pragma('user_version = 8')
+    }
+    if (currentVersion < 9) {
+      migratePhotoItemUpdatesSchema(db)
+      db.pragma('user_version = 9')
     }
   })
   migrate()

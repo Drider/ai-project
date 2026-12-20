@@ -16,11 +16,14 @@ export interface InventoryService {
   apply(spec: ActionSpec): OperationResult
   deletePlace(id: number): string[] | null
   deleteItem(id: number): boolean
-  createItemWithPhotos(placeId: number, name: string, details: string | null, fileNames: string[]): number | null
+  createItemWithPhotos(placeId: number, name: string, details: string | null, photos: ItemPhotoInput[]): number | null
+  updateItemWithPhotos(itemId: number, patch: { name?: string; details?: string | null }, photos: ItemPhotoInput[]): { item: Item; addedPhotoIds: number[] } | null
   deleteItemPhoto(itemId: number, photoId: number): string | null
   addPhoto(placeId: number, fileName: string): number | null
   deletePhoto(id: number): string | null
 }
+
+export interface ItemPhotoInput { fileName: string; sourceSearchId: string; sourcePhotoId: string; contentHash: string }
 
 interface PlaceRow { id: number; name: string; location: string; hint: string | null; revision: number }
 interface ItemRow { id: number; place_id: number; name: string; details: string | null; revision: number }
@@ -114,18 +117,56 @@ export function createInventoryService(db: Database.Database, options: { onChang
       notify([{ entity: 'item', id, deleted: true, affectedPlaceIds: [row.place_id] }, { entity: 'place', id: row.place_id, deleted: false, affectedPlaceIds: [row.place_id] }])
       return true
     },
-    createItemWithPhotos(placeId, name, details, fileNames) {
+    createItemWithPhotos(placeId, name, details, photos) {
       if (!place.get(placeId)) return null
       const result = db.prepare('INSERT INTO items (place_id, name, details) VALUES (?, ?, ?)').run(placeId, name, details)
       const itemId = Number(result.lastInsertRowid)
-      const attach = db.prepare('INSERT INTO item_photos (item_id, file_name) VALUES (?, ?)')
-      for (const fileName of fileNames) attach.run(itemId, fileName)
+      const attach = db.prepare('INSERT INTO item_photos (item_id, file_name, source_search_id, source_photo_id, content_sha256) VALUES (?, ?, ?, ?, ?)')
+      const seenHashes = new Set<string>()
+      for (const photo of photos) {
+        if (seenHashes.has(photo.contentHash)) continue
+        seenHashes.add(photo.contentHash)
+        attach.run(itemId, photo.fileName, photo.sourceSearchId, photo.sourcePhotoId, photo.contentHash)
+      }
       db.prepare("UPDATE places SET revision = revision + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(placeId)
       notify([
         { entity: 'item', id: itemId, deleted: false, affectedPlaceIds: [placeId] },
         { entity: 'place', id: placeId, deleted: false, affectedPlaceIds: [placeId] },
       ])
       return itemId
+    },
+    updateItemWithPhotos(itemId, patch, photos) {
+      const before = item.get(itemId) as ItemRow | undefined
+      if (!before) return null
+      const addedPhotoIds: number[] = []
+      const attach = db.prepare('INSERT INTO item_photos (item_id, file_name, source_search_id, source_photo_id, content_sha256) VALUES (?, ?, ?, ?, ?)')
+      const existingSource = db.prepare('SELECT id FROM item_photos WHERE item_id=? AND source_search_id=? AND source_photo_id=?')
+      const existingContent = db.prepare('SELECT id FROM item_photos WHERE item_id=? AND content_sha256=?')
+      for (const photo of photos) {
+        if (existingSource.get(itemId, photo.sourceSearchId, photo.sourcePhotoId) || existingContent.get(itemId, photo.contentHash)) continue
+        const inserted = attach.run(itemId, photo.fileName, photo.sourceSearchId, photo.sourcePhotoId, photo.contentHash)
+        addedPhotoIds.push(Number(inserted.lastInsertRowid))
+      }
+      const hasFieldChanges = patch.name !== undefined || patch.details !== undefined
+      const changed = hasFieldChanges || addedPhotoIds.length > 0
+      if (hasFieldChanges) {
+        db.prepare('UPDATE items SET name=CASE WHEN ? THEN ? ELSE name END, details=CASE WHEN ? THEN ? ELSE details END, revision=revision+1 WHERE id=?')
+          .run(Number(patch.name !== undefined), patch.name ?? null, Number(patch.details !== undefined), patch.details ?? null, itemId)
+      } else if (addedPhotoIds.length > 0) {
+        db.prepare('UPDATE items SET revision=revision+1 WHERE id=?').run(itemId)
+      }
+      if (!changed) {
+        const photoIds = (db.prepare('SELECT id FROM item_photos WHERE item_id=? ORDER BY id').all(itemId) as { id: number }[]).map(({ id }) => id)
+        return { item: { id: before.id, placeId: before.place_id, name: before.name, details: before.details, photoIds }, addedPhotoIds }
+      }
+      db.prepare("UPDATE places SET revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id=?").run(before.place_id)
+      notify([
+        { entity: 'item', id: itemId, deleted: false, affectedPlaceIds: [before.place_id] },
+        { entity: 'place', id: before.place_id, deleted: false, affectedPlaceIds: [before.place_id] },
+      ])
+      const after = item.get(itemId) as ItemRow
+      const photoIds = (db.prepare('SELECT id FROM item_photos WHERE item_id=? ORDER BY id').all(itemId) as { id: number }[]).map(({ id }) => id)
+      return { item: { id: after.id, placeId: after.place_id, name: after.name, details: after.details, photoIds }, addedPhotoIds }
     },
     deleteItemPhoto(itemId, photoId) {
       const row = db.prepare('SELECT item_photos.file_name, items.place_id FROM item_photos JOIN items ON items.id=item_photos.item_id WHERE item_photos.id=? AND item_photos.item_id=?')

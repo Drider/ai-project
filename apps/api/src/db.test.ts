@@ -27,7 +27,7 @@ describe('SQLite database', () => {
 
     const second = openDatabase(path)
     expect(createStore(second).listPlaces()).toHaveLength(1)
-    expect(second.pragma('user_version', { simple: true })).toBe(8)
+    expect(second.pragma('user_version', { simple: true })).toBe(9)
     expect(second.prepare('SELECT revision FROM places WHERE id = 1').get()).toEqual({ revision: 1 })
     expect(second.prepare('SELECT revision FROM items WHERE id = 1').get()).toEqual({ revision: 1 })
     expect(second.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'assistant_conversations'").get()).toEqual({ name: 'assistant_conversations' })
@@ -53,7 +53,7 @@ describe('SQLite database', () => {
     const migrated = openDatabase(path)
     expect(createStore(migrated).getPlace(1)?.items).toEqual([{ id: itemId, placeId: 1, name: 'Шестерня', details: '18T', photoIds: [] }])
     expect(createStore(migrated).getPlace(1)?.photoIds).toEqual([1])
-    expect(migrated.pragma('user_version', { simple: true })).toBe(8)
+    expect(migrated.pragma('user_version', { simple: true })).toBe(9)
     expect(migrated.prepare('SELECT title FROM assistant_conversations WHERE id = ?').get('old-chat')).toEqual({ title: 'Тест' })
     expect(migrated.pragma('foreign_key_check')).toEqual([])
     migrated.close()
@@ -71,7 +71,7 @@ describe('SQLite database', () => {
     db.close()
 
     const migrated = openDatabase(path)
-    expect(migrated.pragma('user_version', { simple: true })).toBe(8)
+    expect(migrated.pragma('user_version', { simple: true })).toBe(9)
     expect(migrated.prepare('SELECT search_id, photo_id, position FROM photo_search_attachments').get()).toEqual(positionBefore)
     expect(createPhotoSearchRepository(migrated).photos('existing-search')).toEqual([photo])
     expect(migrated.prepare('SELECT question, answer FROM photo_searches WHERE id = ?').get('existing-search')).toEqual({ question: null, answer: null })
@@ -103,7 +103,7 @@ describe('SQLite database', () => {
     v6.close()
 
     const migrated = openDatabase(path)
-    expect(migrated.pragma('user_version', { simple: true })).toBe(8)
+    expect(migrated.pragma('user_version', { simple: true })).toBe(9)
     expect(migrated.prepare('SELECT id, place_id, file_name FROM photos').all()).toEqual([{ id: boxPhoto, place_id: place.id, file_name: 'box.jpg' }])
     expect(migrated.prepare('SELECT id, place_id, name, details FROM items').all()).toEqual([{ id: item.id, place_id: place.id, name: 'Щипцы', details: 'синие ручки' }])
     expect(migrated.prepare('SELECT conversation_id, photo_id, position FROM assistant_conversation_photos').all()).toEqual(before)
@@ -119,5 +119,41 @@ describe('SQLite database', () => {
     db.pragma('user_version = 99')
     db.close()
     expect(() => openDatabase(path)).toThrow('Версия базы данных новее поддерживаемой.')
+  })
+
+  it('migrates v8 photo actions while preserving linked item photos', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'gde-db-v8-photo-update-'))
+    const path = join(directory, 'inventory.sqlite')
+    const v8 = openDatabase(path)
+    const store = createStore(v8)
+    const place = store.createPlace({ name: 'Инструменты', location: 'полка', hint: null })
+    const item = store.addItems(place.id, [{ name: 'Приёмник', details: 'Старая заметка' }])![0]!
+    v8.prepare('INSERT INTO item_photos (item_id, file_name) VALUES (?, ?)').run(item.id, 'existing-item-photo.jpg')
+    v8.prepare(`INSERT INTO photo_item_actions (id, client_request_id, request_digest, search_id, candidate_id, place_id, place_revision,
+      name, details, photo_ids_json, preview_json, status, expires_at, created_at, updated_at)
+      VALUES ('old-action', 'old-request', 'digest', 'search', 'candidate', ?, 1, 'Новая вещь', NULL, '[]', '{}', 'pending',
+        '2026-12-20T09:30:00.000Z', '2026-12-20T09:00:00.000Z', '2026-12-20T09:00:00.000Z')`).run(place.id)
+    const itemPhotoColumns = (v8.prepare('PRAGMA table_info(item_photos)').all() as { name: string }[]).map(({ name }) => name)
+    const actionColumns = (v8.prepare('PRAGMA table_info(photo_item_actions)').all() as { name: string }[]).map(({ name }) => name)
+    if (itemPhotoColumns.includes('source_search_id')) {
+      v8.exec(`DROP INDEX IF EXISTS item_photos_source_unique_idx;
+        DROP INDEX IF EXISTS item_photos_content_unique_idx;
+        ALTER TABLE item_photos DROP COLUMN source_search_id;
+        ALTER TABLE item_photos DROP COLUMN source_photo_id;
+        ALTER TABLE item_photos DROP COLUMN content_sha256;`)
+    }
+    if (actionColumns.includes('item_id')) v8.exec('ALTER TABLE photo_item_actions DROP COLUMN item_id; ALTER TABLE photo_item_actions DROP COLUMN item_revision;')
+    v8.pragma('user_version = 8')
+    v8.close()
+
+    const migrated = openDatabase(path)
+    expect(migrated.pragma('user_version', { simple: true })).toBe(9)
+    expect(migrated.prepare('SELECT item_id, file_name, source_search_id, source_photo_id, content_sha256 FROM item_photos').all()).toEqual([
+      { item_id: item.id, file_name: 'existing-item-photo.jpg', source_search_id: null, source_photo_id: null, content_sha256: null },
+    ])
+    expect(migrated.prepare('SELECT id, item_id, item_revision, status FROM photo_item_actions').get()).toEqual({ id: 'old-action', item_id: null, item_revision: null, status: 'pending' })
+    expect(createStore(migrated).getPlace(place.id)?.items[0]?.photoIds).toHaveLength(1)
+    expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    migrated.close()
   })
 })

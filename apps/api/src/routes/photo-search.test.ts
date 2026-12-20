@@ -226,4 +226,29 @@ describe('photo search routes', () => {
     expect(replay.headers.get('cache-control')).toBe('no-store')
     expect(await replay.json()).toEqual(confirmed)
   })
+
+  it('дополняет найденную существующую вещь через API без создания дубля', async () => {
+    const { app, upload, place, store, inventoryItem } = setup({ candidates: [gp], primaryIndex: 0 })
+    const search = await view(await upload('update-item'))
+    const preparedResponse = await app.request(`/api/photo-searches/${search.id}/photo-actions`, {
+      method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'update', clientRequestId: randomUUID(), candidateId: search.selectedId, itemId: inventoryItem.id,
+        details: 'Найдено в коробке; маркировка ReENERGY 1000.', photoIds: [search.photoIds[0]],
+      }),
+    })
+    expect(preparedResponse.status, await preparedResponse.clone().text()).toBe(200)
+    expect(preparedResponse.headers.get('cache-control')).toBe('no-store')
+    const prepared = await preparedResponse.json() as { id: string; type: string; status: string; preview: Record<string, unknown> }
+    expect(prepared).toMatchObject({ type: 'update_photo_item', status: 'pending', preview: { operation: 'update_photo_item', item: { id: inventoryItem.id }, place: { id: place.id } } })
+
+    const confirmedResponse = await app.request(`/api/photo-item-actions/${prepared.id}/decision`, {
+      method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ decision: 'confirm' }),
+    })
+    expect(confirmedResponse.status).toBe(200)
+    const confirmed = await confirmedResponse.json() as { status: string; receipt?: { itemId: number; photoIds: number[] } }
+    expect(confirmed).toMatchObject({ status: 'committed', receipt: { itemId: inventoryItem.id, photoIds: [expect.any(Number)] } })
+    expect(store.getPlace(place.id)?.items).toHaveLength(1)
+    expect(store.getPlace(place.id)?.items[0]).toMatchObject({ id: inventoryItem.id, details: 'Найдено в коробке; маркировка ReENERGY 1000.', photoIds: confirmed.receipt?.photoIds })
+  })
 })

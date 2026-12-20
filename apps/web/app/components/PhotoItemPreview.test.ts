@@ -3,7 +3,7 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { useNuxtApp } from '#app'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import type { PhotoItemActionView } from '@gde/contracts'
+import type { AskMatch, PhotoItemActionView } from '@gde/contracts'
 import PhotoItemPreview from './PhotoItemPreview.vue'
 
 const candidateId = randomUUID()
@@ -75,6 +75,47 @@ describe('PhotoItemPreview', () => {
     wrapper.unmount()
   })
 
+  it('prepares an update for a selected existing result and keeps the previous note in the submitted text', async () => {
+    const { $api } = useNuxtApp()
+    vi.spyOn($api, 'loadItemPhoto').mockResolvedValue(image)
+    const updateAction = pendingAction()
+    updateAction.type = 'update_photo_item'
+    updateAction.preview = {
+      operation: 'update_photo_item', searchId,
+      candidate: { id: candidateId, name: 'Приёмник', details: 'P10F', photoIndexes: [0] },
+      place: { id: 8, name: 'Мастерская', location: 'Шкаф' },
+      item: { id: 17, placeId: 8, name: 'Приёмник', details: 'Найдено в коробке', photoIds: [9] },
+      changes: { details: 'Найдено в коробке; маркировка P10F' },
+      after: { name: 'Приёмник', details: 'Найдено в коробке; маркировка P10F', photoCount: 2 },
+      photoIds: [photoIds[0]], alreadyAttachedPhotoIds: [],
+    }
+    vi.mocked($api.preparePhotoItemAction).mockResolvedValue(updateAction)
+    const matches: AskMatch[] = [{
+      place: { id: 8, name: 'Мастерская', location: 'Шкаф' }, photoIds: [], confidence: 'exact',
+      items: [{ id: 17, placeId: 8, name: 'Приёмник', details: 'Найдено в коробке', photoIds: [9] }],
+    }]
+    const wrapper = await mountSuspended(PhotoItemPreview, {
+      props: { searchId, candidate: { id: candidateId, name: 'Приёмник', details: 'P10F', photoIndexes: [0] }, photoIds: [photoIds[0]!], matches },
+    })
+    await flushPromises()
+
+    await wrapper.get('.photo-item-preview__link').trigger('click')
+    await wrapper.get('select').setValue('17')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    await wrapper.get('textarea').setValue('Найдено в коробке; маркировка P10F')
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    await wrapper.get('button.photo-item-preview__primary').trigger('click')
+    await flushPromises()
+
+    expect($api.preparePhotoItemAction).toHaveBeenCalledWith(searchId, {
+      mode: 'update', candidateId, itemId: 17, details: 'Найдено в коробке; маркировка P10F', photoIds: [photoIds[0]], clientRequestId: expect.any(String),
+    }, undefined)
+    expect(wrapper.text()).toContain('Было: Найдено в коробке')
+    expect(wrapper.text()).toContain('Станет: Найдено в коробке; маркировка P10F')
+    wrapper.unmount()
+  })
+
   it('lets a conflicted action retry with its previous name, details, and selected photo', async () => {
     const { $api } = useNuxtApp()
     vi.spyOn($api, 'getPhotoSearch').mockResolvedValue({ photoIds, candidates: [], selectedId: null } as never)
@@ -95,6 +136,44 @@ describe('PhotoItemPreview', () => {
     expect((wrapper.findAll('input[type="checkbox"]')[1]!.element as HTMLInputElement).checked).toBe(true)
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('P10F')
     expect((wrapper.get('select').element as HTMLSelectElement).value).toBe('8')
+    wrapper.unmount()
+  })
+
+  it('shows the fresh moved record after an update conflict and keeps the fresh note on retry', async () => {
+    const { $api } = useNuxtApp()
+    vi.spyOn($api, 'getPhotoSearch').mockResolvedValue({ photoIds, candidates: [], selectedId: null } as never)
+    vi.spyOn($api, 'loadItemPhoto').mockResolvedValue(image)
+    const action = pendingAction()
+    action.type = 'update_photo_item'
+    action.status = 'conflict'
+    action.preview = {
+      operation: 'update_photo_item', searchId,
+      candidate: { id: candidateId, name: 'Приёмник', details: 'P10F', photoIndexes: [0] },
+      place: { id: 8, name: 'Старая коробка', location: 'Шкаф' },
+      item: { id: 17, placeId: 8, name: 'Приёмник', details: 'Старая заметка', photoIds: [9] },
+      changes: { name: 'Приёмник P10F' },
+      after: { name: 'Приёмник P10F', details: 'Старая заметка', photoCount: 2 },
+      photoIds: [photoIds[0]],
+    }
+    action.error = {
+      code: 'action_conflict', message: 'Вещь перемещена.',
+      current: { item: { id: 17, placeId: 9, name: 'Приёмник', details: 'Свежая заметка', photoIds: [10] }, place: { id: 9, name: 'Новая коробка', location: 'Полка' } },
+    }
+    const wrapper = await mountSuspended(PhotoItemPreview, { props: { action } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Новая коробка · Полка')
+    expect(wrapper.text()).toContain('Было: Свежая заметка')
+    await wrapper.get('button.photo-item-preview__primary').trigger('click')
+    await flushPromises()
+
+    expect((wrapper.findAll('textarea')[0]!.element as HTMLTextAreaElement).value).toBe('Свежая заметка')
+    expect((wrapper.findAll('input')[0]!.element as HTMLInputElement).value).toBe('Приёмник P10F')
+    await wrapper.get('button.photo-item-preview__primary').trigger('click')
+    await flushPromises()
+    expect($api.preparePhotoItemAction).toHaveBeenCalledWith(searchId, {
+      mode: 'update', candidateId, itemId: 17, name: 'Приёмник P10F', photoIds: [photoIds[0]], clientRequestId: expect.any(String),
+    }, undefined)
     wrapper.unmount()
   })
 

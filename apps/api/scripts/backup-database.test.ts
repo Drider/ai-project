@@ -34,7 +34,7 @@ describe('SQLite online backup CLI', () => {
       db.prepare('UPDATE photo_search_files SET file_name=? WHERE id=?').run(fileName, 'chat-photo')
     })
     const summary = await createDatabaseBackup(sourcePath, join(directory, 'backups'))
-    expect(summary).toMatchObject({ integrity: 'ok', userVersion: 8, places: 1, items: 1, conversations: 1, conversationPhotos: 1 })
+    expect(summary).toMatchObject({ integrity: 'ok', userVersion: 9, places: 1, items: 1, conversations: 1, conversationPhotos: 1 })
     const restored = openDatabase(summary.path)
     try {
       expect(restored.prepare('SELECT id FROM photo_searches').all()).toEqual([{ id: 'chat-search' }])

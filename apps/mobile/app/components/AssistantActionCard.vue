@@ -49,7 +49,7 @@ const receiptText = computed(() => {
 </script>
 
 <template>
-  <PhotoItemPreview v-if="action.type === 'create_photo_item'" :action="action" :busy="busy" @decide="(actionId, decision) => emit('decide', actionId, decision)" />
+  <PhotoItemPreview v-if="action.type === 'create_photo_item' || action.type === 'update_photo_item'" :action="action" :busy="busy" @decide="(actionId, decision) => emit('decide', actionId, decision)" />
   <section v-else class="assistant-action" :class="'assistant-action--' + action.status" :aria-label="'Изменение: ' + statusText[action.status]">
     <div class="assistant-action__heading"><strong>{{ statusText[action.status] }}</strong><span>Изменение инвентаря</span></div>
     <dl v-if="rows.length" class="assistant-action__changes">

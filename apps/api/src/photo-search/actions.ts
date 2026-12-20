@@ -18,6 +18,8 @@ interface ActionRow {
   candidate_id: string
   place_id: number
   place_revision: number
+  item_id: number | null
+  item_revision: number | null
   name: string
   details: string | null
   photo_ids_json: string
@@ -68,14 +70,15 @@ export function createPhotoActionService(options: {
   function row(id: string): ActionRow | undefined { return selectById.get(id) as ActionRow | undefined }
 
   function view(value: ActionRow): PhotoItemActionView {
+    const preview = JSON.parse(value.preview_json) as Record<string, unknown>
     return photoItemActionView.parse({
       id: value.id,
       ...(value.conversation_id ? { conversationId: value.conversation_id } : {}),
-      type: 'create_photo_item',
+      type: preview.operation === 'update_photo_item' ? 'update_photo_item' : 'create_photo_item',
       status: value.status,
       createdAt: value.created_at,
       expiresAt: value.expires_at,
-      preview: JSON.parse(value.preview_json) as Record<string, unknown>,
+      preview,
       ...(value.receipt_json ? { receipt: JSON.parse(value.receipt_json) as Record<string, unknown> } : {}),
       ...(value.error_json ? { error: JSON.parse(value.error_json) as Record<string, unknown> } : {}),
     })
@@ -137,7 +140,8 @@ export function createPhotoActionService(options: {
   return {
     preparePhotoAction(searchId: string, unparsed: PhotoItemActionInput, conversationId?: string): PhotoItemActionView {
       const input = photoItemActionInput.parse(unparsed)
-      const requestDigest = createHash('sha256').update(stableJson({ searchId, conversationId: conversationId ?? null, input })).digest('hex')
+      const digestInput = input.mode === 'update' ? input : (({ mode: _mode, ...createInput }) => createInput)(input)
+      const requestDigest = createHash('sha256').update(stableJson({ searchId, conversationId: conversationId ?? null, input: digestInput })).digest('hex')
       const replay = selectByRequest.get(input.clientRequestId) as ActionRow | undefined
       if (replay) {
         if (replay.request_digest !== requestDigest) throw new PhotoActionError('idempotency_conflict', 'Идентификатор запроса уже использован для другого изменения.')
@@ -149,6 +153,71 @@ export function createPhotoActionService(options: {
       if (!candidate || new Set(input.photoIds).size !== input.photoIds.length) throw new PhotoActionError('invalid_request', 'Проверьте выбранный предмет и снимки.')
       const allowedPhotoIds = new Set(candidate.photoIndexes.map((index) => availablePhotos[index]?.id).filter((id): id is string => !!id))
       if (input.photoIds.some((id) => !allowedPhotoIds.has(id))) throw new PhotoActionError('invalid_request', 'Выберите только снимки, на которых распознан этот предмет.')
+
+      if (input.mode === 'update') {
+        const item = inventory.getItemVersioned(input.itemId)
+        if (!item || search.selection?.candidateId !== candidate.id
+          || !search.selection.matches.some((match) => match.itemIds.includes(item.id))) {
+          throw new PhotoActionError('invalid_request', 'Выберите вещь из результатов поиска для этого предмета.')
+        }
+        const place = inventory.getPlaceVersioned(item.placeId)
+        if (!place) throw new PhotoActionError('not_found', 'Место хранения не найдено.')
+        const currentPhotoIds = (db.prepare('SELECT id FROM item_photos WHERE item_id=? ORDER BY id').all(item.id) as { id: number }[]).map(({ id }) => id)
+        const alreadyAttached = new Set((db.prepare('SELECT source_photo_id FROM item_photos WHERE item_id=? AND source_search_id=? AND source_photo_id IS NOT NULL').all(item.id, searchId) as { source_photo_id: string }[]).map(({ source_photo_id }) => source_photo_id))
+        const alreadyAttachedPhotoIds = input.photoIds.filter((id) => alreadyAttached.has(id))
+        const newPhotoIds = input.photoIds.filter((id) => !alreadyAttached.has(id))
+        const changes: { name?: string; details?: string | null } = {}
+        if (input.name !== undefined && input.name !== item.name) changes.name = input.name
+        if (input.details !== undefined && input.details !== item.details) changes.details = input.details
+        if (!Object.keys(changes).length && !newPhotoIds.length) {
+          throw new PhotoActionError('invalid_request', alreadyAttachedPhotoIds.length
+            ? 'Эти снимки уже прикреплены к вещи. Выберите новые снимки или измените сведения.'
+            : 'Изменений нет. Измените сведения или выберите снимки.')
+        }
+        const now = clock.now()
+        const expiresAt = Math.min(Date.parse(now) + ACTION_TTL_MS, conversationId ? Number.POSITIVE_INFINITY : search.expiresAt)
+        if (expiresAt <= Date.parse(now)) throw new PhotoActionError('photo_search_expired', 'Срок поиска истёк. Загрузите снимок ещё раз.')
+        const after = { name: changes.name ?? item.name, details: changes.details !== undefined ? changes.details : item.details }
+        const preview = {
+          operation: 'update_photo_item',
+          searchId,
+          candidate: { id: candidate.id, name: candidate.name, details: candidate.details, photoIndexes: candidate.photoIndexes },
+          place: { id: place.id, name: place.name, location: place.location },
+          item: { id: item.id, placeId: item.placeId, revision: item.revision, name: item.name, details: item.details, photoIds: currentPhotoIds },
+          changes,
+          after: { ...after, photoCount: currentPhotoIds.length + newPhotoIds.length },
+          photoIds: newPhotoIds,
+          alreadyAttachedPhotoIds,
+        }
+        const id = randomUUID()
+        return db.transaction(() => {
+          const raced = selectByRequest.get(input.clientRequestId) as ActionRow | undefined
+          if (raced) {
+            if (raced.request_digest !== requestDigest) throw new PhotoActionError('idempotency_conflict', 'Идентификатор запроса уже использован для другого изменения.')
+            return view(raced)
+          }
+          if (conversationId) {
+            if (db.prepare("SELECT 1 FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(conversationId)) {
+              throw new PhotoActionError('conversation_busy', 'Дождитесь завершения текущего запроса в диалоге.')
+            }
+            const existingAction = db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' AND expires_at>? UNION ALL SELECT 1 FROM photo_item_actions WHERE conversation_id=? AND status='pending' AND expires_at>? LIMIT 1")
+              .get(conversationId, now, conversationId, now)
+            if (existingAction) throw new PhotoActionError('pending_confirmation', 'Сначала подтвердите или отклоните подготовленное изменение.')
+          }
+          db.prepare(`INSERT INTO photo_item_actions (id, client_request_id, request_digest, search_id, conversation_id,
+            candidate_id, place_id, place_revision, item_id, item_revision, name, details, photo_ids_json, preview_json, status,
+            expires_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`)
+            .run(id, input.clientRequestId, requestDigest, searchId, conversationId ?? null, candidate.id, place.id, place.revision,
+              item.id, item.revision, after.name, after.details, stableJson(newPhotoIds), stableJson(preview), new Date(expiresAt).toISOString(), now, now)
+          const prepared = view(row(id)!)
+          if (conversationId && assistantRepository?.conversationExists(conversationId)) {
+            assistantRepository.appendConversationEvent(conversationId, { type: 'action', actionId: prepared.id, state: prepared })
+          }
+          return prepared
+        }).immediate()
+      }
+
       const place = inventory.getPlaceVersioned(input.placeId)
       if (!place) throw new PhotoActionError('not_found', 'Коробка не найдена.')
       const now = clock.now()
@@ -217,10 +286,33 @@ export function createPhotoActionService(options: {
       const source = searches.findById(initial.search_id)
       const availablePhotos = searches.photos(initial.search_id)
       if (!sourceAllows(initial, availablePhotos)) return terminalForExpiry(initial)
-      const selectedIds = JSON.parse(initial.photo_ids_json) as string[]
+      let selectedIds = JSON.parse(initial.photo_ids_json) as string[]
       const files = new Map(availablePhotos.map(({ id, fileName }) => [id, fileName]))
       if (selectedIds.some((id) => !files.has(id))) return terminalForExpiry(initial)
-      const loaded = await Promise.all(selectedIds.map(async (id) => sourcePhotos.read(files.get(id)!)))
+      let loaded = await Promise.all(selectedIds.map(async (id) => sourcePhotos.read(files.get(id)!)))
+      const initialPreview = JSON.parse(initial.preview_json) as Record<string, unknown>
+      if (initialPreview.operation === 'update_photo_item' && initial.item_id !== null) {
+        const existingFiles = db.prepare('SELECT file_name FROM item_photos WHERE item_id=?').all(initial.item_id) as { file_name: string }[]
+        const existingHashes = new Set<string>()
+        for (const { file_name } of existingFiles) {
+          try { existingHashes.add(createHash('sha256').update((await itemPhotos.read(file_name)).data).digest('hex')) }
+          catch { /* a missing old image does not block saving new photos */ }
+        }
+        const retainedIds: string[] = []
+        const retainedPhotos: typeof loaded = []
+        for (const [index, photo] of loaded.entries()) {
+          const sourcePhotoId = selectedIds[index]!
+          const alreadyLinked = db.prepare('SELECT 1 FROM item_photos WHERE item_id=? AND source_search_id=? AND source_photo_id=?')
+            .get(initial.item_id, initial.search_id, sourcePhotoId)
+          const digest = createHash('sha256').update(photo.data).digest('hex')
+          if (alreadyLinked || existingHashes.has(digest)) continue
+          existingHashes.add(digest)
+          retainedIds.push(sourcePhotoId)
+          retainedPhotos.push(photo)
+        }
+        selectedIds = retainedIds
+        loaded = retainedPhotos
+      }
       const savedNames: string[] = []
       async function discardUnownedFiles(fileNames: string[]) {
         for (const fileName of fileNames) {
@@ -238,29 +330,73 @@ export function createPhotoActionService(options: {
       }
       try {
         for (const photo of loaded) savedNames.push(await itemPhotos.save(photo.data, photo.mediaType))
-        let committedHere = false
         const result = db.transaction((): PhotoItemActionView | null => {
           const current = row(actionId)
           if (!current) return null
           if (current.status !== 'pending') return view(current)
           if (current.expires_at <= clock.now() || !sourceAllows(current)) return terminalForExpiry(current)
+          const currentPreview = JSON.parse(current.preview_json) as Record<string, unknown>
+          if (currentPreview.operation === 'update_photo_item') {
+            const itemId = current.item_id
+            const item = itemId === null ? null : inventory.getItemVersioned(itemId)
+            const owner = item ? inventory.getPlaceVersioned(item.placeId) : null
+            const currentPhotoIds = item
+              ? (db.prepare('SELECT id FROM item_photos WHERE item_id=? ORDER BY id').all(item.id) as { id: number }[]).map(({ id }) => id)
+              : []
+            if (!item || item.revision !== current.item_revision || item.placeId !== current.place_id || !owner) {
+              return finalize(current, 'conflict', { decision: 'conflict' }, {
+                code: 'action_conflict',
+                message: 'Вещь перемещена или удалена после подготовки. Проверьте актуальную запись и подтвердите изменение заново.',
+                current: {
+                  item: item ? { id: item.id, placeId: item.placeId, name: item.name, details: item.details, revision: item.revision, photoIds: currentPhotoIds } : null,
+                  place: owner ? { id: owner.id, name: owner.name, location: owner.location, revision: owner.revision } : null,
+                },
+              })
+            }
+            if (owner.revision !== current.place_revision) {
+              return finalize(current, 'conflict', { decision: 'conflict' }, {
+                code: 'action_conflict', message: 'Место хранения изменилось после подготовки. Проверьте актуальную запись и подтвердите изменение заново.',
+                current: {
+                  item: { id: item.id, placeId: item.placeId, name: item.name, details: item.details, revision: item.revision, photoIds: currentPhotoIds },
+                  place: { id: owner.id, name: owner.name, location: owner.location, revision: owner.revision },
+                },
+              })
+            }
+            const changes = currentPreview.changes as { name?: string; details?: string | null }
+            const photos = savedNames.map((fileName, index) => ({
+              fileName,
+              sourceSearchId: current.search_id,
+              sourcePhotoId: selectedIds[index]!,
+              contentHash: createHash('sha256').update(loaded[index]!.data).digest('hex'),
+            }))
+            const update = inventory.updateItemWithPhotos(item.id, changes, photos)
+            if (!update) return finalize(current, 'conflict', { decision: 'conflict' }, {
+              code: 'action_conflict', message: 'Вещь больше недоступна. Найдите её заново и подготовьте изменение.',
+            })
+            return finalize(current, 'committed', { itemId: update.item.id, photoIds: update.item.photoIds, addedPhotoIds: update.addedPhotoIds }, null)
+          }
           const currentPlace = inventory.getPlaceVersioned(current.place_id)
           if (!currentPlace || currentPlace.revision !== current.place_revision) {
             return finalize(current, 'conflict', { decision: 'conflict' }, {
               code: 'action_conflict', message: 'Коробка изменилась после подготовки. Перечитайте её и подготовьте изменение заново.',
             })
           }
-          const itemId = inventory.createItemWithPhotos(current.place_id, current.name, current.details, savedNames)
+          const photos = savedNames.map((fileName, index) => ({
+            fileName,
+            sourceSearchId: current.search_id,
+            sourcePhotoId: selectedIds[index]!,
+            contentHash: createHash('sha256').update(loaded[index]!.data).digest('hex'),
+          }))
+          const itemId = inventory.createItemWithPhotos(current.place_id, current.name, current.details, photos)
           if (!itemId) {
             return finalize(current, 'conflict', { decision: 'conflict' }, {
               code: 'action_conflict', message: 'Коробка больше недоступна. Выберите другую и подготовьте изменение заново.',
             })
           }
           const photoIds = db.prepare('SELECT id FROM item_photos WHERE item_id=? ORDER BY id').all(itemId).map((photo) => Number((photo as { id: number }).id))
-          committedHere = true
           return finalize(current, 'committed', { itemId, photoIds }, null)
         }).immediate()
-        if (!committedHere) await discardUnownedFiles(savedNames)
+        await discardUnownedFiles(savedNames)
         return result
       } catch (error) {
         await discardUnownedFiles(savedNames)

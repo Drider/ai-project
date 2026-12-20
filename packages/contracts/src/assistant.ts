@@ -82,7 +82,7 @@ export type CountResult = z.infer<typeof countResult>
 
 export const actionView = z.object({ id: uuid, conversationId: uuid, type: actionType, status: actionStatus, createdAt: z.string(), expiresAt: z.string(), preview: z.record(z.string(), z.unknown()), receipt: z.record(z.string(), z.unknown()).optional(), error: z.record(z.string(), z.unknown()).optional() })
 export type ActionView = z.infer<typeof actionView>
-export const photoItemActionView = z.object({ id: uuid, conversationId: uuid.optional(), type: z.literal('create_photo_item'), status: actionStatus, createdAt: z.string(), expiresAt: z.string(), preview: z.record(z.string(), z.unknown()), receipt: z.record(z.string(), z.unknown()).optional(), error: z.record(z.string(), z.unknown()).optional() })
+export const photoItemActionView = z.object({ id: uuid, conversationId: uuid.optional(), type: z.enum(['create_photo_item', 'update_photo_item']), status: actionStatus, createdAt: z.string(), expiresAt: z.string(), preview: z.record(z.string(), z.unknown()), receipt: z.record(z.string(), z.unknown()).optional(), error: z.record(z.string(), z.unknown()).optional() })
 export type PhotoItemActionView = z.infer<typeof photoItemActionView>
 export const assistantActionView = z.union([actionView, photoItemActionView])
 export type AssistantActionView = z.infer<typeof assistantActionView>

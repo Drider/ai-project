@@ -73,7 +73,7 @@ export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoS
       catch (error) { return errorResponse(c, error) }
     })
     .post('/photo-searches/:id/photo-actions', zValidator('json', photoItemActionInput, (result, c) => {
-      if (!result.success) return c.json({ error: 'invalid_request' as const, message: 'Проверьте название, коробку и выбранные снимки.' }, 400)
+      if (!result.success) return c.json({ error: 'invalid_request' as const, message: 'Проверьте вещь, сведения и выбранные снимки.' }, 400)
     }), (c) => {
       if (!photoActions) return c.json({ error: 'internal' as const, message: 'Предпросмотр недоступен.' }, 503)
       try { return c.json(photoActions.preparePhotoAction(c.req.param('id'), c.req.valid('json'))) }
