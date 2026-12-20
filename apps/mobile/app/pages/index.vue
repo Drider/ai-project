@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core'
 import { takeQuickSearchPhoto } from '../utils/camera'
 
 const { $api } = useNuxtApp()
-const restoredPhoto = useState<Blob | null>('restored-quick-search-photo', () => null)
+const restoredPhoto = useState<{ photo: Blob; photoIndex?: number } | null>('restored-quick-search-photo', () => null)
 const camera = Capacitor.isNativePlatform() ? takeQuickSearchPhoto : undefined
 const question = ref('')
 const matches = ref<AskMatch[]>([])
@@ -48,6 +48,6 @@ async function ask(): Promise<void> {
     <section v-if="hasAsked && !errorMessage" aria-label="Результаты поиска">
       <AskResults :matches="matches" :loading="loading" />
     </section>
-    <PhotoSearch :take-photo="camera" :restored-photo="restoredPhoto" @restored="restoredPhoto = null" />
+    <PhotoSearch :take-photo="camera" :restored-photo="restoredPhoto?.photo" :restored-photo-index="restoredPhoto?.photoIndex" @restored="restoredPhoto = null" />
   </main>
 </template>

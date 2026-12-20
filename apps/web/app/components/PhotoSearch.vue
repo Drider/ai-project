@@ -2,14 +2,17 @@
 import { ApiRequestError } from '@gde/api-client'
 import type { PhotoSearchView } from '@gde/contracts'
 
-const props = defineProps<{ takePhoto?: () => Promise<Blob | null>; restoredPhoto?: Blob | null }>()
+const props = defineProps<{ takePhoto?: (photoIndex?: number) => Promise<Blob | null>; restoredPhoto?: Blob | null }>()
 const emit = defineEmits<{ restored: [] }>()
 const { $api } = useNuxtApp()
 const headingId = useId()
 const cameraInput = ref<HTMLInputElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const photo = shallowRef<Blob | null>(null)
+const pendingPhotos = shallowRef<Blob[]>([])
+const question = ref('')
 const preview = ref('')
+const photoPreviews = ref<string[]>([])
 const result = ref<PhotoSearchView | null>(null)
 const candidateId = ref('')
 const query = ref('')
@@ -20,6 +23,7 @@ const errorMessage = ref('')
 const restoreId = ref<string | null>(null)
 const storageKey = 'gde-photo-search-id'
 let requestId = ''
+let replacePhotoIndex: number | undefined
 let revision = 0
 let disposed = false
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
@@ -29,7 +33,9 @@ const showMatches = computed(() => result.value?.state === 'results'
 
 function previewPhoto(blob?: Blob) {
   if (preview.value) URL.revokeObjectURL(preview.value)
-  preview.value = blob ? URL.createObjectURL(blob) : ''
+  photoPreviews.value.forEach((url) => URL.revokeObjectURL(url))
+  photoPreviews.value = blob ? [URL.createObjectURL(blob)] : []
+  preview.value = photoPreviews.value.at(-1) ?? ''
 }
 
 function reset() {
@@ -41,6 +47,8 @@ function reset() {
   errorMessage.value = ''
   requestId = ''
   photo.value = null
+  pendingPhotos.value = []
+  question.value = ''
   result.value = null
   previewPhoto()
 }
@@ -50,21 +58,49 @@ function expire() {
   errorMessage.value = 'Срок поиска истёк. Загрузите снимок ещё раз.'
 }
 
-function usePhoto(blob: Blob) {
-  reset()
+function usePhoto(blob: Blob, replaceIndex?: number) {
+  if (requestId && !result.value) requestId = ''
+  if (!pendingPhotos.value.length) reset()
   if (blob.size > 10 * 1024 * 1024) {
     errorMessage.value = 'Выберите снимок размером до 10 МиБ.'
     return
   }
+  if (replaceIndex !== undefined && replaceIndex < pendingPhotos.value.length) {
+    const oldUrl = photoPreviews.value[replaceIndex]
+    if (oldUrl) URL.revokeObjectURL(oldUrl)
+    pendingPhotos.value = pendingPhotos.value.map((current, index) => index === replaceIndex ? blob : current)
+    photoPreviews.value = photoPreviews.value.map((current, index) => index === replaceIndex ? URL.createObjectURL(blob) : current)
+    photo.value = blob
+    preview.value = photoPreviews.value.at(-1) ?? ''
+    return
+  }
+  if (pendingPhotos.value.length >= 3) {
+    errorMessage.value = 'Можно добавить не более трёх снимков.'
+    return
+  }
+  pendingPhotos.value = [...pendingPhotos.value, blob]
   photo.value = blob
-  previewPhoto(blob)
+  photoPreviews.value = [...photoPreviews.value, URL.createObjectURL(blob)]
+  preview.value = photoPreviews.value.at(-1) ?? ''
 }
+
+function removePhoto(index: number) {
+  if (requestId && !result.value) requestId = ''
+  const [url] = photoPreviews.value.splice(index, 1)
+  if (url) URL.revokeObjectURL(url)
+  pendingPhotos.value = pendingPhotos.value.filter((_, position) => position !== index)
+  photo.value = pendingPhotos.value.at(-1) ?? null
+  preview.value = photoPreviews.value.at(-1) ?? ''
+}
+
+watch(question, () => { if (requestId && !result.value) requestId = '' })
 
 function useFile(event: Event) {
   const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
+  const files = [...(input.files ?? [])]
   input.value = ''
-  if (file) usePhoto(file)
+  if (input === cameraInput.value && files[0]) { usePhoto(files[0], replacePhotoIndex); replacePhotoIndex = undefined; return }
+  for (const file of files) usePhoto(file)
 }
 
 function editCandidate() {
@@ -76,6 +112,7 @@ function showResult(view: PhotoSearchView) {
   if (remaining <= 0) return expire()
   result.value = view
   photo.value = null
+  pendingPhotos.value = []
   candidateId.value = view.selectedId ?? ''
   query.value = view.query ?? ''
   restoreId.value = null
@@ -99,18 +136,19 @@ async function perform(message: string, action: (current: () => boolean) => Prom
   }
 }
 
-async function openCamera() {
+async function openCamera(photoIndex?: number) {
   if (busy.value) return
   const takePhoto = props.takePhoto
   if (!takePhoto) {
+    replacePhotoIndex = photoIndex
     cameraInput.value?.click()
     return
   }
   cameraBusy.value = true
   errorMessage.value = ''
   try {
-    const blob = await takePhoto()
-    if (!disposed && blob) usePhoto(blob)
+    const blob = await takePhoto(photoIndex)
+    if (!disposed && blob) usePhoto(blob, photoIndex)
   } catch {
     if (!disposed) errorMessage.value = 'Не удалось открыть камеру. Проверьте разрешение или выберите файл.'
   } finally {
@@ -123,7 +161,7 @@ function start() {
   if (!blob) return
   requestId ||= crypto.randomUUID()
   void perform('Распознаю и ищу…', async (current) => {
-    const view = await $api.startPhotoSearch(requestId, blob)
+    const view = await $api.startPhotoSearch(requestId, pendingPhotos.value, question.value)
     if (current()) showResult(view)
   }, 'Не удалось выполнить поиск по фото. Попробуйте ещё раз.')
 }
@@ -143,10 +181,11 @@ function restore() {
   void perform('Восстанавливаю поиск…', async (current) => {
     const view = await $api.getPhotoSearch(id)
     if (!current()) return
-    const photoId = view.photoIds[0]
-    const blob = photoId ? await $api.loadPhotoSearchPhoto(view.id, photoId) : undefined
+    const blobs = await Promise.all(view.photoIds.map((photoId) => $api.loadPhotoSearchPhoto(view.id, photoId)))
     if (!current()) return
-    previewPhoto(blob)
+    previewPhoto(blobs[0])
+    photoPreviews.value = blobs.map((blob) => URL.createObjectURL(blob))
+    preview.value = photoPreviews.value.at(-1) ?? ''
     showResult(view)
   }, 'Не удалось восстановить поиск. Попробуйте ещё раз.')
 }
@@ -173,17 +212,28 @@ onBeforeUnmount(() => {
 <template>
   <section class="photo-search stack" :aria-labelledby="headingId">
     <h2 :id="headingId" class="section-heading">Поиск по фото</h2>
-    <div class="flex flex-wrap gap-2">
-      <UButton type="button" variant="outline" :disabled="busy" @click="openCamera">Снять</UButton>
+    <div v-if="!result" class="flex flex-wrap gap-2">
+      <UButton type="button" variant="outline" :disabled="busy" @click="openCamera()">Снять</UButton>
       <UButton type="button" variant="outline" :disabled="busy" @click="fileInput?.click()">Выбрать файл</UButton>
     </div>
     <input ref="cameraInput" type="file" accept="image/*" capture="environment" hidden @change="useFile">
-    <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" hidden @change="useFile">
+    <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden @change="useFile">
 
     <div v-if="preview" class="flex items-start gap-3">
-      <img :src="preview" alt="Снимок для поиска" class="size-28 rounded-lg object-cover">
-      <UButton type="button" variant="ghost" :disabled="busy" @click="reset">Убрать снимок</UButton>
+      <div class="flex flex-wrap gap-2">
+        <div v-for="(url, index) in photoPreviews" :key="url" class="grid gap-1">
+          <img :src="url" :alt="`Снимок ${index + 1} для поиска`" class="size-28 rounded-lg object-cover">
+          <UButton v-if="!result" type="button" variant="outline" size="xs" :disabled="busy" @click="openCamera(index)">Переснять {{ index + 1 }}</UButton>
+          <UButton v-if="!result" type="button" variant="ghost" size="xs" :disabled="busy" @click="removePhoto(index)">Убрать {{ index + 1 }}</UButton>
+        </div>
+      </div>
+      <UButton v-if="!result" type="button" variant="ghost" :disabled="busy" @click="reset">Убрать снимок</UButton>
     </div>
+    <p v-if="pendingPhotos.length" class="text-sm text-muted">{{ pendingPhotos.length }} из 3 снимков</p>
+    <label v-if="pendingPhotos.length" class="grid gap-1 text-sm font-medium">
+      Вопрос (необязательно)
+      <input v-model="question" type="text" maxlength="500" class="rounded-lg border border-default bg-default p-2">
+    </label>
     <form v-if="photo" @submit.prevent="start">
       <UButton type="submit" :disabled="busy">{{ errorMessage ? 'Повторить поиск' : 'Найти' }}</UButton>
     </form>
@@ -191,6 +241,7 @@ onBeforeUnmount(() => {
     <p v-if="errorMessage" role="alert" class="text-sm text-error">{{ errorMessage }}</p>
     <UButton v-if="restoreId && errorMessage" type="button" variant="outline" @click="restore">Восстановить поиск</UButton>
     <p v-if="result?.state === 'unreadable'" role="status">Предметы на фото не различимы. Попробуйте переснять или воспользуйтесь текстовым поиском.</p>
+    <UButton v-if="result" type="button" variant="outline" class="justify-self-start" @click="reset">Новый поиск</UButton>
 
     <template v-if="result?.candidates.length">
       <div v-if="candidate">
@@ -214,6 +265,7 @@ onBeforeUnmount(() => {
         <UButton type="submit" class="justify-self-start" :disabled="busy || !candidateId || !query.trim()">Найти предмет</UButton>
       </form>
     </template>
+    <p v-if="result?.answer" class="text-sm">{{ result.answer }}</p>
     <div v-if="result && showMatches" class="grid gap-2" aria-label="Результаты поиска по фото">
       <h3 v-if="result.matches.length" class="font-semibold">Похожие вещи в каталоге</h3>
       <AskResults :matches="result.matches" />

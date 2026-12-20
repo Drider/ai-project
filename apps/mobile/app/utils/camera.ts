@@ -4,7 +4,7 @@ import { Camera, CameraResultType, CameraSource } from '@capacitor/camera'
 const PENDING_PLACE_KEY = 'gde-pending-place'
 const CAMERA_TARGET_KEY = 'gde-camera-target'
 
-type CameraTarget = { kind: 'place'; placeId: number } | { kind: 'quick-search' }
+type CameraTarget = { kind: 'place'; placeId: number } | { kind: 'quick-search'; photoIndex?: number }
 export type RestoredPhoto = CameraTarget & { photo: Blob }
 let captureInProgress = false
 
@@ -41,8 +41,8 @@ export function takePhoto(placeId: number): Promise<Blob | null> {
   return takeCameraPhoto({ kind: 'place', placeId })
 }
 
-export function takeQuickSearchPhoto(): Promise<Blob | null> {
-  return takeCameraPhoto({ kind: 'quick-search' })
+export function takeQuickSearchPhoto(photoIndex?: number): Promise<Blob | null> {
+  return takeCameraPhoto({ kind: 'quick-search', ...(photoIndex !== undefined ? { photoIndex } : {}) })
 }
 
 async function takeCameraPhoto(target: CameraTarget): Promise<Blob | null> {
@@ -50,7 +50,7 @@ async function takeCameraPhoto(target: CameraTarget): Promise<Blob | null> {
   captureInProgress = true
   try {
     localStorage.removeItem(PENDING_PLACE_KEY)
-    localStorage.setItem(CAMERA_TARGET_KEY, target.kind === 'place' ? String(target.placeId) : target.kind)
+    localStorage.setItem(CAMERA_TARGET_KEY, target.kind === 'place' ? String(target.placeId) : `quick-search${target.photoIndex !== undefined ? `:${target.photoIndex}` : ''}`)
     const photo = await Camera.getPhoto({
       quality: 80,
       width: 1600,
@@ -72,11 +72,13 @@ export async function restorePhoto(event: RestoredListenerEvent): Promise<Restor
   if (event.pluginId !== 'Camera' || event.methodName !== 'getPhoto') return null
 
   const saved = localStorage.getItem(CAMERA_TARGET_KEY) ?? localStorage.getItem(PENDING_PLACE_KEY)
+  captureInProgress = false
   localStorage.removeItem(CAMERA_TARGET_KEY)
   localStorage.removeItem(PENDING_PLACE_KEY)
   if (!event.success) return null
   const placeId = Number(saved)
-  const target: CameraTarget | null = saved === 'quick-search' ? { kind: 'quick-search' }
+  const searchMatch = saved?.match(/^quick-search(?::(\d+))?$/u)
+  const target: CameraTarget | null = searchMatch ? { kind: 'quick-search', ...(searchMatch[1] !== undefined ? { photoIndex: Number(searchMatch[1]) } : {}) }
     : Number.isSafeInteger(placeId) && placeId > 0 ? { kind: 'place', placeId } : null
   if (!target) return null
 

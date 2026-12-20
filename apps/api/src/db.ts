@@ -3,8 +3,9 @@ import { migrateAssistantSchema } from './migrations/002-assistant.ts'
 import { migrateAiControlsSchema } from './migrations/003-ai-controls.ts'
 
 import { migratePhotoSearchSchema } from './migrations/004-photo-search.ts'
+import { migratePhotoSearchQuestionSchema } from './migrations/005-photo-search-question.ts'
 
-const CURRENT_SCHEMA_VERSION = 4
+const CURRENT_SCHEMA_VERSION = 5
 
 export function openDatabase(path: string): Database.Database {
   const db = new Database(path)
@@ -60,6 +61,10 @@ export function openDatabase(path: string): Database.Database {
     if (currentVersion < 4) {
       migratePhotoSearchSchema(db)
       db.pragma('user_version = 4')
+    }
+    if (currentVersion < 5) {
+      migratePhotoSearchQuestionSchema(db)
+      db.pragma('user_version = 5')
     }
   })
   migrate()

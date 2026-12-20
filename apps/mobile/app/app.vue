@@ -4,7 +4,7 @@ import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
 import { restorePhoto } from './utils/camera'
 
 const restoredCapture = useState<{ placeId: number; photo: Blob } | null>('restored-camera-photo', () => null)
-const restoredSearchPhoto = useState<Blob | null>('restored-quick-search-photo', () => null)
+const restoredSearchPhoto = useState<{ photo: Blob; photoIndex?: number } | null>('restored-quick-search-photo', () => null)
 const router = useRouter()
 let restoredListener: PluginListenerHandle | null = null
 
@@ -15,7 +15,7 @@ onMounted(async () => {
       const restored = await restorePhoto(event)
       if (!restored) return
       if (restored.kind === 'quick-search') {
-        restoredSearchPhoto.value = restored.photo
+        restoredSearchPhoto.value = { photo: restored.photo, ...(restored.photoIndex !== undefined ? { photoIndex: restored.photoIndex } : {}) }
         await router.replace('/')
       } else {
         restoredCapture.value = { placeId: restored.placeId, photo: restored.photo }

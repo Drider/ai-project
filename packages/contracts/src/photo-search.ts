@@ -24,6 +24,9 @@ export const photoSearchView = z.object({
   candidates: z.array(photoCandidate),
   selectedId: z.uuid().nullable(),
   query: z.string().nullable(),
+  question: z.string().nullable(),
+  answer: z.string().nullable(),
+  answerSources: z.array(z.lazy(() => askMatch)),
   state: z.enum(['choose', 'results', 'unreadable']),
   matches: z.array(z.lazy(() => askMatch)),
 })

@@ -15,22 +15,24 @@ export interface StoredSelection {
 }
 
 type SearchIdentity = { id: string; clientRequestId: string; digest: string; expiresAt: number }
-type SearchRow = SearchIdentity & { description: string | null; selection: string | null }
-export type StoredPhotoSearch = SearchIdentity & { description: StoredDescription | null; selection: StoredSelection | null }
+type SearchRow = SearchIdentity & { description: string | null; selection: string | null; question: string | null; answer: string | null }
+export type StoredPhotoSearch = SearchIdentity & { description: StoredDescription | null; selection: StoredSelection | null; question: string | null; answer: string | null }
 type StoredPhoto = { id: string; fileName: string }
 const TOMBSTONE_MS = 24 * 60 * 60_000
 
 export function createPhotoSearchRepository(db: Database.Database) {
   let uploads = 0
-  const searchColumns = 'id, client_request_id AS clientRequestId, digest, expires_at AS expiresAt, description, selection'
+  const searchColumns = 'id, client_request_id AS clientRequestId, digest, expires_at AS expiresAt, description, selection, question, answer'
   const byRequest = db.prepare<[string], SearchRow>(`SELECT ${searchColumns} FROM photo_searches WHERE client_request_id = ?`)
   const byId = db.prepare<[string], SearchRow>(`SELECT ${searchColumns} FROM photo_searches WHERE id = ?`)
-  const insert = db.prepare<SearchIdentity>('INSERT INTO photo_searches (id, client_request_id, digest, expires_at) VALUES (@id, @clientRequestId, @digest, @expiresAt)')
+  const insert = db.prepare<SearchIdentity & { question?: string | null }>('INSERT INTO photo_searches (id, client_request_id, digest, expires_at, question) VALUES (@id, @clientRequestId, @digest, @expiresAt, @question)')
   const insertFile = db.prepare<[string, string]>('INSERT INTO photo_search_files (id, file_name) VALUES (?, ?)')
-  const attachFile = db.prepare<[string, string]>('INSERT INTO photo_search_attachments (search_id, photo_id, position) VALUES (?, ?, 0)')
-  const attach = db.transaction((searchId: string, photo: StoredPhoto) => {
-    insertFile.run(photo.id, photo.fileName)
-    attachFile.run(searchId, photo.id)
+  const attachFile = db.prepare<[string, string, number]>('INSERT INTO photo_search_attachments (search_id, photo_id, position) VALUES (?, ?, ?)')
+  const attach = db.transaction((searchId: string, photos: StoredPhoto[]) => {
+    photos.forEach((photo, position) => {
+      insertFile.run(photo.id, photo.fileName)
+      attachFile.run(searchId, photo.id, position)
+    })
   })
   const detachFile = db.prepare<[string, string]>('DELETE FROM photo_search_attachments WHERE search_id = ? AND photo_id = ?')
   const selectPhotos = db.prepare<[string], StoredPhoto>(`
@@ -39,8 +41,9 @@ export function createPhotoSearchRepository(db: Database.Database) {
   `)
   const updateDescription = db.prepare<[string, string]>('UPDATE photo_searches SET description = ? WHERE id = ?')
   const updateSelection = db.prepare<[string, string]>('UPDATE photo_searches SET selection = ? WHERE id = ?')
+  const updateAnswer = db.prepare<[string, string]>('UPDATE photo_searches SET answer = ? WHERE id = ?')
   const removeExpiredLinks = db.prepare<[number]>('DELETE FROM photo_search_attachments WHERE search_id IN (SELECT id FROM photo_searches WHERE expires_at <= ?)')
-  const clearExpiredResults = db.prepare<[number]>('UPDATE photo_searches SET description = NULL, selection = NULL WHERE expires_at <= ? AND (description IS NOT NULL OR selection IS NOT NULL)')
+  const clearExpiredResults = db.prepare<[number]>('UPDATE photo_searches SET description = NULL, selection = NULL, question = NULL, answer = NULL WHERE expires_at <= ? AND (description IS NOT NULL OR selection IS NOT NULL OR question IS NOT NULL OR answer IS NOT NULL)')
   const removeTombstones = db.prepare<[number]>('DELETE FROM photo_searches WHERE expires_at <= ?')
   const hasOwner = 'EXISTS (SELECT 1 FROM photo_search_attachments a WHERE a.photo_id = photo_search_files.id)'
   const linkedFile = db.prepare<[string]>(`SELECT 1 FROM photo_search_files WHERE file_name = ? AND ${hasOwner}`)
@@ -60,26 +63,28 @@ export function createPhotoSearchRepository(db: Database.Database) {
   return {
     findByRequest: (clientRequestId: string) => decode(byRequest.get(clientRequestId)),
     findById: (id: string) => decode(byId.get(id)),
-    create: db.transaction((identity: SearchIdentity, admit?: () => void) => {
+    create: db.transaction((identity: SearchIdentity & { question?: string | null }, admit?: () => void) => {
       admit?.()
-      insert.run(identity)
-      return { ...identity, description: null, selection: null } satisfies StoredPhotoSearch
+      insert.run({ ...identity, question: identity.question ?? null })
+      return { ...identity, question: identity.question ?? null, description: null, selection: null, answer: null } satisfies StoredPhotoSearch
     }),
     photos: (id: string) => selectPhotos.all(id),
-    async savePhoto(searchId: string, photos: PhotoStorage, bytes: Uint8Array, mediaType: ImageType): Promise<StoredPhoto> {
+    async savePhotos(searchId: string, photos: PhotoStorage, input: { bytes: Uint8Array; mediaType: ImageType }[]): Promise<StoredPhoto[]> {
       uploads++
+      const saved: StoredPhoto[] = []
       try {
-        const photo = { id: randomUUID(), fileName: await photos.save(bytes, mediaType) }
-        try {
-          attach(searchId, photo)
-        } catch (error) {
-          await photos.remove(photo.fileName).catch(() => undefined)
-          throw error
-        }
-        return photo
+        for (const { bytes, mediaType } of input) saved.push({ id: randomUUID(), fileName: await photos.save(bytes, mediaType) })
+        attach(searchId, saved)
+        return saved
+      } catch (error) {
+        await Promise.all(saved.map(({ fileName }) => photos.remove(fileName).catch(() => undefined)))
+        throw error
       } finally {
         uploads--
       }
+    },
+    async savePhoto(searchId: string, photos: PhotoStorage, bytes: Uint8Array, mediaType: ImageType): Promise<StoredPhoto> {
+      return (await this.savePhotos(searchId, photos, [{ bytes, mediaType }]))[0]!
     },
     async discardPhoto(searchId: string, photo: StoredPhoto, photos: PhotoStorage) {
       detachFile.run(searchId, photo.id)
@@ -89,6 +94,7 @@ export function createPhotoSearchRepository(db: Database.Database) {
     },
     describe: (id: string, value: StoredDescription) => updateDescription.run(JSON.stringify(value), id),
     select: (id: string, value: StoredSelection) => updateSelection.run(JSON.stringify(value), id),
+    answer: (id: string, value: string) => updateAnswer.run(value, id),
     expire: db.transaction((now: number) => {
       removeExpiredLinks.run(now)
       clearExpiredResults.run(now)

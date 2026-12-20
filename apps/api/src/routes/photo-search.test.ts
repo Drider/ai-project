@@ -64,11 +64,12 @@ function setup(description: unknown, foundItem = 'Аккумулятор GP') {
   }
   const app = createApp(opts)
 
-  const upload = (key = 'request-1', headers = auth, bytes = jpeg, count = 1) => {
+  const upload = (key = 'request-1', headers = auth, bytes = jpeg, count = 1, question?: string, signal?: AbortSignal) => {
     const form = new FormData()
     form.set('clientRequestId', key)
     for (let i = 0; i < count; i++) form.append('photos', new File([bytes], 'capture.jpg'))
-    return app.request('/api/photo-searches', { method: 'POST', headers, body: form })
+    if (question !== undefined) form.set('question', question)
+    return app.request('/api/photo-searches', { method: 'POST', headers, body: form, signal })
   }
   const select = (id: string, candidateId: string, query?: string) => app.request(`/api/photo-searches/${id}/select`, {
     method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ candidateId, query }),
@@ -126,10 +127,31 @@ describe('photo search routes', () => {
     expect(text.doGenerateCalls).toHaveLength(0)
   })
 
-  it('отклоняет загрузку без токена и два снимка в первом этапе', async () => {
+  it('отклоняет загрузку без токена', async () => {
     const { upload, vision } = setup({ candidates: [gp], primaryIndex: 0 })
     expect((await upload('request-1', {} as typeof auth)).status).toBe(401)
-    expect((await upload('request-1', auth, jpeg, 2)).status).toBe(400)
+    expect(vision.doGenerateCalls).toHaveLength(0)
+  })
+
+  it('принимает от одного до трёх фото с вопросом, отклоняет ноль, четыре и слишком большой файл', async () => {
+    const { upload, vision } = setup({ candidates: [gp], primaryIndex: 0 })
+    expect((await upload('zero', auth, jpeg, 0)).status).toBe(400)
+    const single = await view(await upload('one', auth, jpeg, 1, 'Где такой аккумулятор?'))
+    expect(single.photoIds).toHaveLength(1)
+    const triple = await view(await upload('three', auth, jpeg, 3, 'Где такой аккумулятор?'))
+    expect(triple.photoIds).toHaveLength(3)
+    expect(triple).toMatchObject({ question: 'Где такой аккумулятор?', answer: expect.any(String) })
+    expect(JSON.stringify(vision.doGenerateCalls)).toContain('Где такой аккумулятор?')
+    expect((await upload('four', auth, jpeg, 4)).status).toBe(400)
+    expect((await upload('large', auth, new Uint8Array(10 * 1024 * 1024 + 1), 1)).status).toBe(413)
+    expect(vision.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('отменяет распознавание при отмене загрузки клиентом', async () => {
+    const { upload, vision } = setup({ candidates: [gp], primaryIndex: 0 })
+    const controller = new AbortController()
+    controller.abort()
+    expect((await upload('cancelled', auth, jpeg, 1, undefined, controller.signal)).status).toBe(504)
     expect(vision.doGenerateCalls).toHaveLength(0)
   })
 

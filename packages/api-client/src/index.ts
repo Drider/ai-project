@@ -61,7 +61,7 @@ export interface ApiClient {
   updateItem(id: number, patch: ItemPatch): Promise<Item>
   deleteItem(id: number): Promise<void>
   ask(question: string): Promise<AskMatch[]>
-  startPhotoSearch(clientRequestId: string, photo: Blob): Promise<PhotoSearchView>
+  startPhotoSearch(clientRequestId: string, photos: Blob[], question?: string): Promise<PhotoSearchView>
   getPhotoSearch(id: string): Promise<PhotoSearchView>
   selectPhotoCandidate(id: string, input: PhotoSearchSelection): Promise<PhotoSearchView>
   loadPhotoSearchPhoto(id: string, photoId: string): Promise<Blob>
@@ -199,10 +199,11 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
     ask: async (question) => (await json<{ matches: AskMatch[] }>(() => rpc.api.ask.$post({ json: { question } }))).matches,
 
-    startPhotoSearch(clientRequestId, photo) {
+    startPhotoSearch(clientRequestId, photos, question) {
       const form = new FormData()
       form.set('clientRequestId', clientRequestId)
-      form.set('photos', photo)
+      photos.forEach((photo) => form.append('photos', photo))
+      if (question?.trim()) form.set('question', question.trim())
       return validated(() => authorizedFetch(`${baseUrl}/api/photo-searches`, { method: 'POST', body: form, cache: 'no-store' }), photoSearchView)
     },
 

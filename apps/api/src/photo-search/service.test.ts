@@ -31,17 +31,17 @@ it('повтор после исчерпания бюджета на текст�
       repository: createPhotoSearchRepository(db), photos, store: createStore(db), models: { vision, text: vision },
       searchInventory, admission: createAiAdmission(db, { userRequestLimit: 1 }),
     }
-    await expect(createPhotoSearchService(deps).create('hex-keys', bytes, 'image/jpeg')).rejects.toMatchObject({ kind: 'budget' })
+    await expect(createPhotoSearchService(deps).create('hex-keys', [{ bytes, mediaType: 'image/jpeg' }])).rejects.toMatchObject({ kind: 'budget' })
     const savedNames = await photos.listNames()
     expect(savedNames).toHaveLength(1)
 
     const service = createPhotoSearchService(deps)
-    const result = await service.create('hex-keys', bytes, 'image/jpeg')
+    const result = await service.create('hex-keys', [{ bytes, mediaType: 'image/jpeg' }])
     expect(result).toMatchObject({ state: 'results', matches: [], candidates: [{ name: 'Шестигранные ключи' }] })
     expect(await photos.listNames()).toEqual(savedNames)
     expect(vision.doGenerateCalls).toHaveLength(1)
     expect(searchInventory).toHaveBeenLastCalledWith('Шестигранные ключи', expect.any(AbortSignal))
-    await expect(service.create('new-search', bytes, 'image/jpeg')).rejects.toMatchObject({ code: 'request_limit' })
+    await expect(service.create('new-search', [{ bytes, mediaType: 'image/jpeg' }])).rejects.toMatchObject({ code: 'request_limit' })
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })
@@ -74,4 +74,100 @@ it('объединяет одинаковые запросы выбора, а и
     rejectSearch(new DOMException('Aborted', 'TimeoutError'))
     await Promise.all(expiryChecks)
   } finally { db.close() }
+})
+
+it('передаёт два ракурса одним вызовом Vision и хранит оба индекса кандидата', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gde-photo-angles-'))
+  const db = openDatabase(':memory:')
+  try {
+    const vision = new MockLanguageModelV4({ doGenerate: async () => ({
+      content: [{ type: 'text', text: JSON.stringify({ candidates: [{ name: 'Приёмник', details: 'P10F', photoIndexes: [0, 1] }], primaryIndex: 0 }) }],
+      finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 10, text: 10, reasoning: undefined } }, warnings: [],
+    }) })
+    const service = createPhotoSearchService({ repository: createPhotoSearchRepository(db), photos: createPhotoStorage(dir), store: createStore(db), models: { vision, text: vision }, searchInventory: vi.fn().mockResolvedValue([]) })
+    const result = await service.create('angles', [{ bytes, mediaType: 'image/jpeg' }, { bytes: new Uint8Array([0xff, 0xd8, 0xff, 3]), mediaType: 'image/jpeg' }])
+    expect(result.photoIds).toHaveLength(2)
+    expect(result.candidates[0]?.photoIndexes).toEqual([0, 1])
+    expect(vision.doGenerateCalls).toHaveLength(1)
+  } finally { db.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+it('повторяет только генерацию ответа после сбоя, сохраняя проверенные совпадения', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gde-photo-answer-'))
+  const db = openDatabase(':memory:')
+  try {
+    const vision = new MockLanguageModelV4({ doGenerate: async () => ({
+      content: [{ type: 'text', text: JSON.stringify({ candidates: [{ name: 'Приёмник', details: 'P10F', photoIndexes: [0] }], primaryIndex: 0 }) }],
+      finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 10, text: 10, reasoning: undefined } }, warnings: [],
+    }) })
+    const store = createStore(db)
+    const place = store.createPlace({ name: 'Мастерская', location: 'Полка 2', hint: null })
+    const [item] = store.addItems(place.id, [{ name: 'Приёмник P10F', details: null }])!
+    const matches = [{ place: { id: place.id, name: place.name, location: place.location }, photoIds: [], items: [item!], confidence: 'exact' as const }]
+    const searchInventory = vi.fn().mockResolvedValue(matches)
+    const answerModel = new MockLanguageModelV4({ doGenerate: vi.fn().mockRejectedValueOnce(new Error('answer failed')).mockResolvedValue({
+      content: [{ type: 'text', text: 'Он на полке 2.' }], finishReason: { unified: 'stop', raw: undefined },
+      usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 10, text: 10, reasoning: undefined } }, warnings: [],
+    }) })
+    const service = createPhotoSearchService({ repository: createPhotoSearchRepository(db), photos: createPhotoStorage(dir), store, models: { vision, text: answerModel }, searchInventory })
+    await expect(service.create('answer-retry', [{ bytes, mediaType: 'image/jpeg' }], 'Где такой P10F?')).rejects.toBeInstanceOf(Error)
+    const search = createPhotoSearchRepository(db).findByRequest('answer-retry')!
+    const candidateId = search.description!.candidates[0]!.id
+    expect(search.selection?.matches).toHaveLength(1)
+    const retry = await service.select(search.id, { candidateId, query: search.selection!.query })
+    expect(retry.answer).toBe('Он на полке 2.')
+    expect(vision.doGenerateCalls).toHaveLength(1)
+    expect(searchInventory).toHaveBeenCalledTimes(1)
+    expect(answerModel.doGenerateCalls).toHaveLength(2)
+  } finally { db.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+it('отвечает на вопрос без совпадений, не добавляя неподтверждённое место', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gde-photo-no-match-'))
+  const db = openDatabase(':memory:')
+  try {
+    const vision = new MockLanguageModelV4({ doGenerate: async () => ({
+      content: [{ type: 'text', text: JSON.stringify({ candidates: [{ name: 'Приёмник', details: 'P10F', photoIndexes: [0] }], primaryIndex: 0 }) }],
+      finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 10, text: 10, reasoning: undefined } }, warnings: [],
+    }) })
+    const answer = new MockLanguageModelV4({ doGenerate: async () => ({
+      content: [{ type: 'text', text: 'В каталоге не нашлось подтверждённых совпадений.' }],
+      finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 10, text: 10, reasoning: undefined } }, warnings: [],
+    }) })
+    const service = createPhotoSearchService({ repository: createPhotoSearchRepository(db), photos: createPhotoStorage(dir), store: createStore(db), models: { vision, text: answer }, searchInventory: vi.fn().mockResolvedValue([]) })
+    const result = await service.create('no-match', [{ bytes, mediaType: 'image/jpeg' }], 'Где такой P10F?')
+    expect(result).toMatchObject({ matches: [], answer: expect.stringContaining('не нашлось'), answerSources: [] })
+  } finally { db.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+it('выбирает P10F по вопросу из двух разных моделей и отвечает со ссылками только на проверенное совпадение', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gde-photo-guided-target-'))
+  const db = openDatabase(':memory:')
+  try {
+    const store = createStore(db)
+    const p10Place = store.createPlace({ name: 'Коробка P10F', location: 'Верхняя полка', hint: null })
+    const p6Place = store.createPlace({ name: 'Коробка P6F', location: 'Нижняя полка', hint: null })
+    const [p10] = store.addItems(p10Place.id, [{ name: 'Приёмник', details: 'P10F' }])!
+    store.addItems(p6Place.id, [{ name: 'Приёмник', details: 'P6F V5' }])
+    const question = 'Где ещё есть такой P10F?'
+    const vision = new MockLanguageModelV4({ doGenerate: async () => ({
+      content: [{ type: 'text', text: JSON.stringify({ candidates: [
+        { name: 'Приёмник', details: 'P6F V5', photoIndexes: [0] },
+        { name: 'Приёмник', details: 'P10F', photoIndexes: [0, 1] },
+      ], primaryIndex: 1 }) }],
+      finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 10, text: 10, reasoning: undefined } }, warnings: [],
+    }) })
+    const answer = new MockLanguageModelV4({ doGenerate: async () => ({
+      content: [{ type: 'text', text: 'Есть запись на верхней полке.' }], finishReason: { unified: 'stop', raw: undefined },
+      usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 10, text: 10, reasoning: undefined } }, warnings: [],
+    }) })
+    const searchInventory = vi.fn().mockResolvedValue([{ place: { id: p10Place.id, name: p10Place.name, location: p10Place.location }, photoIds: [], items: [p10!], confidence: 'exact' as const }])
+    const service = createPhotoSearchService({ repository: createPhotoSearchRepository(db), photos: createPhotoStorage(dir), store, models: { vision, text: answer }, searchInventory })
+    const result = await service.create('guided-P10F', [{ bytes, mediaType: 'image/jpeg' }, { bytes, mediaType: 'image/jpeg' }], question)
+    expect(result.candidates.map(({ details }) => details)).toEqual(['P6F V5', 'P10F'])
+    expect(result).toMatchObject({ question, selectedId: result.candidates[1]!.id, query: expect.stringContaining(question), answer: expect.any(String) })
+    expect(result.answerSources.flatMap(({ items }) => items.map(({ id }) => id))).toEqual([p10!.id])
+    expect(vision.doGenerateCalls.map(({ prompt }) => JSON.stringify(prompt)).join(' ')).toContain(question)
+    expect(searchInventory).toHaveBeenCalledWith(expect.stringContaining(question), expect.any(AbortSignal))
+  } finally { db.close(); await rm(dir, { recursive: true, force: true }) }
 })

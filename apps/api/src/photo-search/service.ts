@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { PhotoCandidate, PhotoSearchSelection, PhotoSearchView } from '@gde/contracts'
 import { describePhoto, type PhotoDescription } from '../llm/describe-photo.ts'
+import { answerPhotoQuestion } from '../llm/photo-answer.ts'
 import { LlmError } from '../llm/errors.ts'
 import type { createAiAdmission } from '../llm/admission.ts'
 import type { Models } from '../llm/models.ts'
@@ -36,11 +37,12 @@ interface PhotoSearchDeps {
   now?: () => number
 }
 
-function makeCandidates(output: PhotoDescription): StoredDescription {
+function makeCandidates(output: PhotoDescription, photoCount: number): StoredDescription {
   const indexed = output.candidates.slice(0, 12).flatMap(({ name, details, photoIndexes }, index) => {
     const cleanName = name.trim().slice(0, 200)
-    if (!cleanName || !photoIndexes.includes(0)) return []
-    return [{ index, candidate: { id: randomUUID(), name: cleanName, details: details?.trim().slice(0, 299) || null, photoIndexes: [0] } }]
+    const indexes = [...new Set(photoIndexes.filter((n) => n >= 0 && n < photoCount))].sort((a, b) => a - b)
+    if (!cleanName || !indexes.length) return []
+    return [{ index, candidate: { id: randomUUID(), name: cleanName, details: details?.trim().slice(0, 299) || null, photoIndexes: indexes } }]
   })
   const primary = indexed.length === 1 ? indexed[0] : indexed.find(({ index }) => index === output.primaryIndex)
   return { candidates: indexed.map(({ candidate }) => candidate), primaryId: primary?.candidate.id ?? null }
@@ -61,8 +63,9 @@ export function createPhotoSearchService({ repository, photos, store, models, se
     return active(repository.findById(id))
   }
 
-  function view({ id, expiresAt, description, selection }: StoredPhotoSearch): PhotoSearchView {
+  function view({ id, expiresAt, description, selection, question, answer }: StoredPhotoSearch): PhotoSearchView {
     if (!description) throw new LlmError('busy', undefined)
+    const matches = selection ? resolveInventoryMatches(store, selection.matches).filter((match) => match.items.length > 0) : []
     return {
       id,
       expiresAt: new Date(expiresAt).toISOString(),
@@ -70,17 +73,20 @@ export function createPhotoSearchService({ repository, photos, store, models, se
       candidates: description.candidates,
       selectedId: selection?.candidateId ?? null,
       query: selection?.query ?? null,
+      question,
+      answer,
+      answerSources: answer ? matches : [],
       state: selection ? 'results' : description.candidates.length > 0 ? 'choose' : 'unreadable',
-      matches: selection ? resolveInventoryMatches(store, selection.matches).filter((match) => match.items.length > 0) : [],
+      matches,
     }
   }
 
-  function run(search: StoredPhotoSearch, key: string, work: (signal: AbortSignal) => Promise<PhotoSearchView>) {
+  function run(search: StoredPhotoSearch, key: string, work: (signal: AbortSignal) => Promise<PhotoSearchView>, requestSignal?: AbortSignal) {
     const current = pending.get(search.id)
     if (current?.key === key) return current.promise
     if (current) throw new LlmError('busy', undefined)
     const timeout = Math.min(PHOTO_SEARCH_DEADLINE_MS, Math.max(1, search.expiresAt - now()))
-    const signal = AbortSignal.timeout(timeout)
+    const signal = requestSignal ? AbortSignal.any([AbortSignal.timeout(timeout), requestSignal]) : AbortSignal.timeout(timeout)
     const promise = withTelemetryTrace(search.id, () => work(signal), { omitContent: true })
       .catch((error: unknown) => {
         get(search.id)
@@ -106,7 +112,18 @@ export function createPhotoSearchService({ repository, photos, store, models, se
       })),
     }
     repository.select(search.id, selection)
-    return view({ ...search, selection })
+    const selected = { ...search, selection }
+    if (search.question) return generateAnswer(selected, candidate, signal)
+    return view(selected)
+  }
+
+  async function generateAnswer(search: StoredPhotoSearch, candidate: PhotoCandidate, signal: AbortSignal) {
+    const result = view(search)
+    if (!search.question || search.answer !== null) return result
+    const answer = await answerPhotoQuestion(models.assistant ?? models.text, search.question, candidate, result.matches, signal)
+    get(search.id)
+    repository.answer(search.id, answer)
+    return view({ ...search, answer })
   }
 
   function admit() {
@@ -119,36 +136,36 @@ export function createPhotoSearchService({ repository, photos, store, models, se
   }
 
   return {
-    async create(clientRequestId: string, bytes: Uint8Array, mediaType: ImageType): Promise<PhotoSearchView> {
+    async create(clientRequestId: string, input: { bytes: Uint8Array; mediaType: ImageType }[], question: string | null = null, requestSignal?: AbortSignal): Promise<PhotoSearchView> {
       const started = performance.now()
       let outcome: 'success' | 'error' | 'rejected' | 'replayed' = 'success'
       try {
-        const digest = createHash('sha256').update(bytes).digest('hex')
+        const digest = createHash('sha256').update(JSON.stringify({ photos: input.map(({ bytes, mediaType }) => [mediaType, createHash('sha256').update(bytes).digest('hex')]), question })).digest('hex')
         const known = repository.findByRequest(clientRequestId)
         if (known && known.digest !== digest) {
-          throw new PhotoSearchError('idempotency_conflict', 'Этот идентификатор уже использован для другого снимка.')
+          throw new PhotoSearchError('idempotency_conflict', 'Этот идентификатор уже использован для другого запроса.')
         }
         const search: StoredPhotoSearch = known ? active(known) : repository.create({
-          id: randomUUID(), clientRequestId, digest, expiresAt: now() + PHOTO_SEARCH_TTL_MS,
+          id: randomUUID(), clientRequestId, digest, question, expiresAt: now() + PHOTO_SEARCH_TTL_MS,
         }, admit)
         if (known) outcome = 'replayed'
         if (search.selection) return view(search)
         return await run(search, 'create', async (signal) => {
           if (!search.description) {
-            const photo = repository.photos(search.id)[0] ?? await repository.savePhoto(search.id, photos, bytes, mediaType)
+            const stored = repository.photos(search.id)
+            if (!stored.length) await repository.savePhotos(search.id, photos, input)
             try {
-              const result = await describePhoto(models.vision, [{ data: bytes, mediaType }], signal)
+              const result = await describePhoto(models.vision, input.map(({ bytes, mediaType }) => ({ data: bytes, mediaType })), signal, question)
               get(search.id)
-              search.description = makeCandidates(result)
+              search.description = makeCandidates(result, input.length)
               repository.describe(search.id, search.description)
             } catch (error) {
-              await repository.discardPhoto(search.id, photo, photos)
               throw error
             }
           }
           const primary = search.description.candidates.find((candidate) => candidate.id === search.description?.primaryId)
-          return primary ? find(search, primary, suggestedQuery(primary), signal) : view(search)
-        })
+          return primary ? find(search, primary, [suggestedQuery(primary), question].filter(Boolean).join(' '), signal) : view(search)
+        }, requestSignal)
       } catch (error) {
         outcome = error instanceof PhotoSearchError || (error instanceof LlmError && error.kind !== 'failed' && error.kind !== 'timeout') ? 'rejected' : 'error'
         throw error
@@ -162,7 +179,9 @@ export function createPhotoSearchService({ repository, photos, store, models, se
       const candidate = search.description?.candidates.find((entry) => entry.id === input.candidateId)
       if (!candidate) throw new PhotoSearchError('invalid_request', 'Выберите предмет из этого поиска.')
       const query = input.query ?? suggestedQuery(candidate)
-      if (!pending.has(id) && search.selection?.candidateId === candidate.id && search.selection.query === query) return view(search)
+      if (!pending.has(id) && search.selection?.candidateId === candidate.id && search.selection.query === query) {
+        return search.question && search.answer === null ? run(search, `answer:${candidate.id}`, (signal) => generateAnswer(search, candidate, signal)) : view(search)
+      }
       return run(search, JSON.stringify([candidate.id, query]), (signal) => find(search, candidate, query, signal))
     },
     async readPhoto(id: string, photoId: string) {

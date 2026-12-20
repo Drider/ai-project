@@ -3,12 +3,13 @@ import { bodyLimit } from 'hono/body-limit'
 import { zValidator } from '@hono/zod-validator'
 import { photoSearchRequestId, photoSearchSelection } from '@gde/contracts'
 import type { createAiAdmission } from '../llm/admission.ts'
-import { detectImageType, MAX_PHOTO_BYTES, MAX_PHOTO_REQUEST_BYTES } from '../photos.ts'
+import { detectImageType, MAX_PHOTO_BYTES } from '../photos.ts'
 import { PhotoSearchError, type createPhotoSearchService } from '../photo-search/service.ts'
 import { modelErrorResponse, requestLimitResponse } from './ai-errors.ts'
 
-const invalidUpload = { error: 'invalid_request' as const, message: 'Выберите один снимок для поиска.' }
+const invalidUpload = { error: 'invalid_request' as const, message: 'Выберите от одного до трёх снимков для поиска.' }
 const tooLarge = { error: 'too_large' as const, message: 'Файл превышает размер 10 МиБ.' }
+const MAX_PHOTO_SEARCH_REQUEST_BYTES = MAX_PHOTO_BYTES * 3 + 100 * 1024
 
 export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoSearchService>, admission?: ReturnType<typeof createAiAdmission>) {
   if (!service) return new Hono()
@@ -24,23 +25,29 @@ export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoS
     .use('/photo-searches', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
     .use('/photo-searches/*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
     .post('/photo-searches', bodyLimit({
-      maxSize: MAX_PHOTO_REQUEST_BYTES,
+      maxSize: MAX_PHOTO_SEARCH_REQUEST_BYTES,
       onError: (c) => c.json(tooLarge, 413),
     }), async (c) => {
       if (!c.req.header('content-type')?.toLowerCase().startsWith('multipart/form-data')) return c.json(invalidUpload, 400)
       const form = await c.req.formData().catch(() => null)
       if (!form) return c.json(invalidUpload, 400)
-      if ([...form.keys()].some((key) => key !== 'clientRequestId' && key !== 'photos')) return c.json(invalidUpload, 400)
+      if ([...form.keys()].some((key) => !['clientRequestId', 'photos', 'question'].includes(key))) return c.json(invalidUpload, 400)
       const requestId = photoSearchRequestId.safeParse(form.get('clientRequestId'))
-      const [file, ...others] = form.getAll('photos')
-      if (!requestId.success || form.getAll('clientRequestId').length !== 1 || !(file instanceof File) || others.length) {
+      const files = form.getAll('photos')
+      const questionValue = form.get('question')
+      const question = typeof questionValue === 'string' ? questionValue.trim() : ''
+      if (!requestId.success || form.getAll('clientRequestId').length !== 1 || files.length < 1 || files.length > 3 || files.some((file) => !(file instanceof File)) || form.getAll('question').length > 1 || questionValue !== null && typeof questionValue !== 'string' || question.length > 500) {
         return c.json(invalidUpload, 400)
       }
-      if (file.size > MAX_PHOTO_BYTES) return c.json(tooLarge, 413)
-      const bytes = new Uint8Array(await file.arrayBuffer())
-      const mediaType = detectImageType(bytes)
-      if (!mediaType) return c.json({ error: 'unsupported_image' as const, message: 'Поддерживаются только JPEG, PNG и WebP.' }, 415)
-      try { return c.json(await service.create(requestId.data, bytes, mediaType)) }
+      const input: { bytes: Uint8Array; mediaType: 'image/jpeg' | 'image/png' | 'image/webp' }[] = []
+      for (const file of files as File[]) {
+        if (file.size > MAX_PHOTO_BYTES) return c.json(tooLarge, 413)
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        const mediaType = detectImageType(bytes)
+        if (!mediaType) return c.json({ error: 'unsupported_image' as const, message: 'Поддерживаются только JPEG, PNG и WebP.' }, 415)
+        input.push({ bytes, mediaType })
+      }
+      try { return c.json(await service.create(requestId.data, input, question || null, c.req.raw.signal)) }
       catch (error) { return errorResponse(c, error) }
     })
     .post('/photo-searches/:id/select', zValidator('json', photoSearchSelection, (result, c) => {

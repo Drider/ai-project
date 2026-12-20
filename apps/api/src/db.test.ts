@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openDatabase } from './db.ts'
 import { createStore } from './store.ts'
+import { createPhotoSearchRepository } from './photo-search/repository.ts'
+import { createPhotoStorage } from './photos.ts'
 
 let directory = ''
 
@@ -23,12 +25,13 @@ describe('SQLite database', () => {
 
     const second = openDatabase(path)
     expect(createStore(second).listPlaces()).toHaveLength(1)
-    expect(second.pragma('user_version', { simple: true })).toBe(4)
+    expect(second.pragma('user_version', { simple: true })).toBe(5)
     expect(second.prepare('SELECT revision FROM places WHERE id = 1').get()).toEqual({ revision: 1 })
     expect(second.prepare('SELECT revision FROM items WHERE id = 1').get()).toEqual({ revision: 1 })
     expect(second.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'assistant_conversations'").get()).toEqual({ name: 'assistant_conversations' })
     expect(second.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'rag_jobs'").get()).toEqual({ name: 'rag_jobs' })
     expect(second.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ai_attempts'").get()).toEqual({ name: 'ai_attempts' })
+    expect(second.prepare('SELECT question, answer FROM photo_searches LIMIT 1').columns().map(({ name }) => name)).toEqual(['question', 'answer'])
     second.close()
   })
 
@@ -47,9 +50,28 @@ describe('SQLite database', () => {
     const migrated = openDatabase(path)
     expect(createStore(migrated).getPlace(1)?.items).toEqual([{ id: itemId, placeId: 1, name: 'Шестерня', details: '18T' }])
     expect(createStore(migrated).getPlace(1)?.photoIds).toEqual([1])
-    expect(migrated.pragma('user_version', { simple: true })).toBe(4)
+    expect(migrated.pragma('user_version', { simple: true })).toBe(5)
     expect(migrated.prepare('SELECT title FROM assistant_conversations WHERE id = ?').get('old-chat')).toEqual({ title: 'Тест' })
     expect(migrated.pragma('foreign_key_check')).toEqual([])
+    migrated.close()
+  })
+
+  it('migrates v4 photo-search relations while preserving real attachment rows', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'gde-db-v4-photo-'))
+    const path = join(directory, 'inventory.sqlite')
+    const db = openDatabase(path)
+    const repo = createPhotoSearchRepository(db)
+    repo.create({ id: 'existing-search', clientRequestId: 'old-request', digest: 'digest', expiresAt: Date.now() + 60_000 })
+    const photo = await repo.savePhoto('existing-search', createPhotoStorage(join(directory, 'photos')), new Uint8Array([0xff, 0xd8, 0xff]), 'image/jpeg')
+    const positionBefore = db.prepare('SELECT search_id, photo_id, position FROM photo_search_attachments').get()
+    db.exec('ALTER TABLE photo_searches DROP COLUMN question; ALTER TABLE photo_searches DROP COLUMN answer; PRAGMA user_version = 4')
+    db.close()
+
+    const migrated = openDatabase(path)
+    expect(migrated.pragma('user_version', { simple: true })).toBe(5)
+    expect(migrated.prepare('SELECT search_id, photo_id, position FROM photo_search_attachments').get()).toEqual(positionBefore)
+    expect(createPhotoSearchRepository(migrated).photos('existing-search')).toEqual([photo])
+    expect(migrated.prepare('SELECT question, answer FROM photo_searches WHERE id = ?').get('existing-search')).toEqual({ question: null, answer: null })
     migrated.close()
   })
 
