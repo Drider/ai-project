@@ -13,6 +13,8 @@ export interface AssistantSessionState {
   decidingActionId: string | null
   error: string | null
   optimisticMessage: { clientRequestId: string; text: string } | null
+  selectingPhotoTurnId: string | null
+  acceptedPhotoMessageId: string | null
 }
 
 export interface AssistantScheduler {
@@ -30,6 +32,8 @@ export interface AssistantSession {
   refresh(): Promise<void>
   loadEarlier(): Promise<void>
   send(text: string): Promise<void>
+  sendPhotos(text: string, photos: Blob[]): Promise<void>
+  selectPhotoCandidate(sourceTurnId: string, candidateId: string): Promise<void>
   decide(actionId: string, decision: 'confirm' | 'reject'): Promise<void>
   retryInterrupted(): Promise<void>
   setActive(active: boolean): void
@@ -41,7 +45,7 @@ const defaultScheduler: AssistantScheduler = {
   setTimeout: (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
   clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
 }
-const emptyState = (): AssistantSessionState => ({ conversation: null, events: [], earlierCursor: null, activeTurn: null, pendingAction: null, loading: false, loadingEarlier: false, sending: false, decidingActionId: null, error: null, optimisticMessage: null })
+const emptyState = (): AssistantSessionState => ({ conversation: null, events: [], earlierCursor: null, activeTurn: null, pendingAction: null, loading: false, loadingEarlier: false, sending: false, decidingActionId: null, error: null, optimisticMessage: null, selectingPhotoTurnId: null, acceptedPhotoMessageId: null })
 
 function mergeEvents(current: AssistantEvent[], incoming: AssistantEvent[]): AssistantEvent[] {
   const byId = new Map(current.map((event) => [event.id, event]))
@@ -62,6 +66,8 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
   let disposed = false
   let pollHandle: unknown = null
   let pendingSend: { clientRequestId: string; text: string } | null = null
+  let pendingPhotoSend: { clientRequestId: string; text: string; photos: Blob[] } | null = null
+  let pendingPhotoSelection: { clientRequestId: string; sourceTurnId: string; candidateId: string } | null = null
   const listeners = new Set<(state: AssistantSessionState) => void>()
 
   const emit = () => { for (const listener of listeners) listener(state) }
@@ -102,7 +108,13 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
       const merged = mergeEvents(state.events, incoming)
       let optimisticMessage = state.optimisticMessage
       if (optimisticMessage && merged.some((event) => event.part.type === 'user_message' && event.part.clientRequestId === optimisticMessage!.clientRequestId)) optimisticMessage = null
-      state = { ...state, events: merged, activeTurn: page.activeTurn, pendingAction: page.pendingAction, optimisticMessage, loading: false, error: null }
+      let acceptedPhotoMessageId = state.acceptedPhotoMessageId
+      if (pendingPhotoSend && merged.some((event) => event.part.type === 'photo_message' && event.part.clientRequestId === pendingPhotoSend!.clientRequestId)) {
+        acceptedPhotoMessageId = pendingPhotoSend.clientRequestId
+        pendingPhotoSend = null
+      }
+      if (pendingPhotoSelection && merged.some((event) => event.part.type === 'photo_selection' && event.part.clientRequestId === pendingPhotoSelection!.clientRequestId)) pendingPhotoSelection = null
+      state = { ...state, events: merged, activeTurn: page.activeTurn, pendingAction: page.pendingAction, optimisticMessage, selectingPhotoTurnId: pendingPhotoSelection?.sourceTurnId ?? null, acceptedPhotoMessageId, loading: false, error: null }
       emit()
       schedulePoll()
     } catch (error) {
@@ -120,6 +132,8 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
       const token = generation
       clearPoll()
       pendingSend = null
+      pendingPhotoSend = null
+      pendingPhotoSelection = null
       state = { ...emptyState(), loading: true }
       emit()
       try { await loadConversation(id, token) }
@@ -160,6 +174,52 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
         update({ sending: false, error: messageOf(error) })
       }
     },
+    async sendPhotos(rawText, photos) {
+      const text = rawText.trim()
+      const conversationId = state.conversation?.id
+      if (!conversationId || photos.length < 1 || photos.length > 3 || disposed || state.sending) return
+      if (state.pendingAction) { update({ error: 'Сначала подтвердите или отклоните подготовленное изменение.' }); return }
+      if (retryableTurn(state.activeTurn)) { update({ error: 'Предыдущий запрос ещё обрабатывается.' }); return }
+      const samePhotos = pendingPhotoSend?.photos.length === photos.length && pendingPhotoSend.photos.every((photo, index) => photo === photos[index])
+      const request = pendingPhotoSend && pendingPhotoSend.text === text && samePhotos
+        ? pendingPhotoSend
+        : { clientRequestId: uuid(), text, photos: [...photos] }
+      pendingPhotoSend = request
+      const token = generation
+      update({ sending: true, error: null, optimisticMessage: null, acceptedPhotoMessageId: null })
+      try {
+        const turn = await client.sendPhotoMessage(conversationId, request)
+        if (token !== generation || disposed) return
+        pendingPhotoSend = null
+        update({ activeTurn: retryableTurn(turn) ? turn : state.activeTurn, sending: false, acceptedPhotoMessageId: request.clientRequestId })
+        await refresh()
+      } catch (error) {
+        if (token !== generation || disposed) return
+        if (!isNetworkError(error)) pendingPhotoSend = null
+        update({ sending: false, error: messageOf(error) })
+        if (isNetworkError(error)) await refresh()
+      }
+    },
+    async selectPhotoCandidate(sourceTurnId, candidateId) {
+      const conversationId = state.conversation?.id
+      const sameSelection = pendingPhotoSelection?.sourceTurnId === sourceTurnId && pendingPhotoSelection.candidateId === candidateId
+      if (!conversationId || disposed || state.sending || state.selectingPhotoTurnId && !sameSelection || retryableTurn(state.activeTurn) || state.pendingAction) return
+      const request = sameSelection ? pendingPhotoSelection! : { clientRequestId: uuid(), sourceTurnId, candidateId }
+      pendingPhotoSelection = request
+      const token = generation
+      update({ selectingPhotoTurnId: sourceTurnId, error: null })
+      try {
+        const turn = await client.selectAssistantPhotoCandidate(conversationId, sourceTurnId, { clientRequestId: request.clientRequestId, candidateId })
+        if (token !== generation || disposed) return
+        pendingPhotoSelection = null
+        update({ selectingPhotoTurnId: null, activeTurn: retryableTurn(turn) ? turn : state.activeTurn })
+        await refresh()
+      } catch (error) {
+        if (token !== generation || disposed) return
+        if (!isNetworkError(error)) pendingPhotoSelection = null
+        update({ selectingPhotoTurnId: pendingPhotoSelection ? sourceTurnId : null, error: messageOf(error) })
+      }
+    },
     async decide(actionId, decision) {
       const conversationId = state.conversation?.id
       if (!conversationId || disposed || state.decidingActionId || state.pendingAction?.id !== actionId || state.pendingAction.status !== 'pending') return
@@ -189,10 +249,15 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
       if (!conversationId || disposed || state.pendingAction || retryableTurn(state.activeTurn)) return
       const interrupted = [...state.events].reverse().find((event) => event.part.type === 'notice' && event.part.code === 'turn_interrupted')
       if (!interrupted?.turnId) return
-      const original = state.events.find((event) => event.turnId === interrupted.turnId && event.part.type === 'user_message')
-      if (!original || original.part.type !== 'user_message') return
+      const original = state.events.find((event) => event.turnId === interrupted.turnId && (event.part.type === 'user_message' || event.part.type === 'photo_message'))
+      if (!original) return
       pendingSend = null
-      await this.send(original.part.text)
+      pendingPhotoSend = null
+      if (original.part.type === 'user_message') await this.send(original.part.text)
+      else if (original.part.type === 'photo_message') {
+        const photos = await Promise.all(original.part.photoIds.map((photoId) => client.loadConversationPhoto(original.conversationId, photoId)))
+        await this.sendPhotos(original.part.text, photos)
+      }
     },
     setActive(value) {
       if (disposed || active === value) return
@@ -201,6 +266,6 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
       else void refresh()
     },
     subscribe(listener) { listeners.add(listener); listener(state); return () => listeners.delete(listener) },
-    dispose() { if (disposed) return; disposed = true; generation++; clearPoll(); listeners.clear(); pendingSend = null },
+    dispose() { if (disposed) return; disposed = true; generation++; clearPoll(); listeners.clear(); pendingSend = null; pendingPhotoSend = null; pendingPhotoSelection = null },
   }
 }

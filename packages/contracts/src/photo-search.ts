@@ -26,8 +26,12 @@ export const photoSearchView = z.object({
   query: z.string().nullable(),
   question: z.string().nullable(),
   answer: z.string().nullable(),
+  answerNeedsRefresh: z.boolean(),
   answerSources: z.array(z.lazy(() => askMatch)),
   state: z.enum(['choose', 'results', 'unreadable']),
   matches: z.array(z.lazy(() => askMatch)),
 })
 export type PhotoSearchView = z.infer<typeof photoSearchView>
+
+export const photoSearchContinueResult = z.object({ conversationId: z.uuid() }).strict()
+export type PhotoSearchContinueResult = z.infer<typeof photoSearchContinueResult>

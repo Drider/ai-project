@@ -5,6 +5,8 @@ import { buildModelContext } from './context.ts'
 import type { ToolContext, ToolRegistry } from './tools.ts'
 import { recordAssistantFailure, recordToolMetrics, withTelemetryTrace } from '../telemetry/metrics.ts'
 import { toLlmError } from '../llm/errors.ts'
+import type { createPhotoSearchService } from '../photo-search/service.ts'
+import type { PhotoSearchView } from '@gde/contracts'
 
 const MAX_TOOL_CALLS = 8
 const TURN_BUDGET_MS = 120_000
@@ -14,6 +16,13 @@ const UNSUPPORTED_ANSWER = 'Я помощник инвентаря и могу �
 
 export interface RunnerClock { now(): string; monotonic(): number }
 export interface AssistantRunner { run(turnId: string, signal: AbortSignal): Promise<void> }
+
+function photoSearchEvent(view: PhotoSearchView): Extract<import('@gde/contracts').AssistantEventPart, { type: 'photo_search' }> {
+  return {
+    type: 'photo_search', searchId: view.id, photoIds: [], candidates: view.candidates, state: view.state,
+    selectedId: view.selectedId, query: view.query, question: view.question, answer: view.answer, matches: view.matches,
+  }
+}
 
 function safeNotice(error: string): { code: string; text: string } {
   switch (error) {
@@ -127,8 +136,9 @@ export function createAssistantRunner(options: {
   model: AssistantModel
   modelId?: string
   clock: RunnerClock
+  photoSearch?: Pick<ReturnType<typeof createPhotoSearchService>, 'processExisting' | 'select'>
 }): AssistantRunner {
-  const { repository, tools, model, modelId = 'unknown', clock } = options
+  const { repository, tools, model, modelId = 'unknown', clock, photoSearch } = options
 
   return {
     async run(turnId, signal) {
@@ -151,6 +161,23 @@ export function createAssistantRunner(options: {
       }
 
       try {
+        if (context.currentPhotoMessage) {
+          if (!photoSearch) { fail('assistant_failed'); return }
+          const result = await photoSearch.processExisting(context.currentPhotoMessage.searchId, signal)
+          repository.appendEvents(turnId, [photoSearchEvent(result)])
+          repository.finishTurn(turnId, 'completed')
+          return
+        }
+        if (context.currentPhotoSelection) {
+          if (!photoSearch) { fail('assistant_failed'); return }
+          const result = await photoSearch.select(context.currentPhotoSelection.searchId, {
+            candidateId: context.currentPhotoSelection.candidateId,
+            ...(context.currentPhotoSelection.query ? { query: context.currentPhotoSelection.query } : {}),
+          })
+          repository.appendEvents(turnId, [photoSearchEvent(result)])
+          repository.finishTurn(turnId, 'completed')
+          return
+        }
         if (isCapabilityQuestion(context.currentUserText)) {
           repository.appendEvents(turnId, [{ type: 'assistant_reply', reply: { kind: 'answer', text: CAPABILITY_ANSWER, sources: [] } }])
           repository.finishTurn(turnId, 'completed')

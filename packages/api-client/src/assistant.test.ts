@@ -47,4 +47,27 @@ describe('shared assistant API client', () => {
     await expect(client.listConversations()).rejects.toBeInstanceOf(ApiRequestError)
     await expect(client.listConversations()).rejects.toMatchObject({ code: 'internal' })
   })
+
+  it('sends multipart photo messages and queues a candidate choice against its source turn', async () => {
+    const conversationId = randomUUID()
+    const sourceTurnId = randomUUID()
+    const photo = new Blob(['frame'], { type: 'image/jpeg' })
+    const turn = { id: randomUUID(), conversationId, status: 'queued', activity: null }
+    const requests: Array<{ url: string; method: string; form?: FormData; body?: string }> = []
+    const client = createApiClient({ baseUrl: '', getToken: () => token, onUnauthorized: vi.fn(), fetch: async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      const method = init?.method ?? 'GET'
+      if (init?.body instanceof FormData) requests.push({ url, method, form: init.body })
+      else if (typeof init?.body === 'string') requests.push({ url, method, body: init.body })
+      return new Response(JSON.stringify(turn), { status: 202 })
+    } })
+    await client.sendPhotoMessage(conversationId, { clientRequestId: randomUUID(), text: 'Где такой приёмник?', photos: [photo] })
+    const selection = { clientRequestId: randomUUID(), candidateId: randomUUID() }
+    await client.selectAssistantPhotoCandidate(conversationId, sourceTurnId, selection)
+    expect(requests[0]?.url).toContain(`/api/assistant/conversations/${conversationId}/photo-messages`)
+    expect(requests[0]?.form?.get('text')).toBe('Где такой приёмник?')
+    expect(requests[0]?.form?.getAll('photos')).toHaveLength(1)
+    expect(requests[1]?.url).toContain(`/turns/${sourceTurnId}/photo-selection`)
+    expect(JSON.parse(requests[1]?.body ?? '{}')).toEqual(selection)
+  })
 })

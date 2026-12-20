@@ -9,7 +9,7 @@ it('отправляет три фото и вопрос одним multipart з
     requestForm = await request.formData()
     return Response.json({
       id: '00000000-0000-4000-8000-000000000001', expiresAt: '2026-12-20T09:30:00Z', photoIds: [], candidates: [],
-      selectedId: null, query: null, question: 'Где такой P10F?', answer: null, answerSources: [], state: 'unreadable', matches: [],
+      selectedId: null, query: null, question: 'Где такой P10F?', answer: null, answerNeedsRefresh: false, answerSources: [], state: 'unreadable', matches: [],
     })
   }
   const client = createApiClient({ baseUrl: '', getToken: () => 'token', onUnauthorized: vi.fn(), fetch: fetcher })

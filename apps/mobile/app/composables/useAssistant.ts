@@ -34,6 +34,8 @@ export function useAssistant(conversationId: string) {
     refresh: () => session.refresh(),
     loadEarlier: () => session.loadEarlier(),
     send: (text: string) => session.send(text),
+    sendPhotos: (text: string, photos: Blob[]) => session.sendPhotos(text, photos),
+    selectPhotoCandidate: (sourceTurnId: string, candidateId: string) => session.selectPhotoCandidate(sourceTurnId, candidateId),
     decide: (actionId: string, decision: 'confirm' | 'reject') => session.decide(actionId, decision),
     retryInterrupted: () => session.retryInterrupted(),
   }

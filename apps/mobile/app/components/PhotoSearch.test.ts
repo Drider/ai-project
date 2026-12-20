@@ -15,7 +15,7 @@ const candidates = [
 ]
 
 function choice(): PhotoSearchView {
-  return { id: 'search', expiresAt: new Date(Date.now() + 1800_000).toISOString(), photoIds: ['photo'], candidates, state: 'choose', selectedId: null, query: null, question: null, answer: null, answerSources: [], matches: [] }
+  return { id: 'search', expiresAt: new Date(Date.now() + 1800_000).toISOString(), photoIds: ['photo'], candidates, state: 'choose', selectedId: null, query: null, question: null, answer: null, answerNeedsRefresh: false, answerSources: [], matches: [] }
 }
 
 beforeEach(() => {
@@ -33,7 +33,7 @@ afterEach(() => {
 
 describe('PhotoSearch', () => {
   it('показывает возвращённый снимок до отправки и позволяет удалить его', async () => {
-    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: capture } })
+    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: capture, target: {} } } })
     expect(wrapper.get('img').attributes('alt')).toBe('Снимок 1 для поиска')
     expect(startPhotoSearch).not.toHaveBeenCalled()
     await wrapper.findAll('button').find((button) => button.text() === 'Убрать снимок')!.trigger('click')
@@ -48,9 +48,9 @@ describe('PhotoSearch', () => {
     await flushPromises()
     await shoot.trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('2 из 2 кадров заполнено')
+    expect(wrapper.text()).toContain('2 из 3 кадров заполнено')
     await wrapper.findAll('button').find((button) => button.text() === 'Убрать 1')!.trigger('click')
-    expect(wrapper.text()).toContain('1 из 1 кадров заполнено')
+    expect(wrapper.text()).toContain('1 из 3 кадров заполнено')
     await wrapper.get('input[maxlength="500"]').setValue('Где такой P10F?')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -79,7 +79,7 @@ describe('PhotoSearch', () => {
     const shoot = wrapper.findAll('button').find((button) => button.text() === 'Снять')!
     for (let frame = 0; frame < 3; frame++) { await shoot.trigger('click'); await flushPromises() }
     const replacement = new Blob(['restored'])
-    await wrapper.setProps({ restoredPhoto: replacement, restoredPhotoIndex: 1 })
+    await wrapper.setProps({ restoredCapture: { photo: replacement, target: { photoIndex: 1, photoCount: 3 } } })
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(startPhotoSearch).toHaveBeenCalledWith(expect.any(String), [captures[0], replacement, captures[2]], '')
@@ -90,7 +90,7 @@ describe('PhotoSearch', () => {
     const restored = new Blob(['restored'])
     const first = new Blob(['re-added-first'])
     const third = new Blob(['re-added-third'])
-    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: restored, restoredPhotoIndex: 1, restoredPhotoCount: 3 } })
+    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: restored, target: { photoIndex: 1, photoCount: 3 } } } })
     expect(wrapper.text()).toContain('1 из 3 кадров заполнено')
     expect(wrapper.text()).toContain('После перезапуска приложения несохранённые снимки были очищены из памяти')
     expect(wrapper.text()).toContain('Снимок 1 потерян')
@@ -106,7 +106,7 @@ describe('PhotoSearch', () => {
 
   it('восстанавливает вопрос в новом компоненте после camera recovery', async () => {
     const restored = new Blob(['restored'])
-    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: restored, restoredPhotoIndex: 0, restoredPhotoCount: 1, restoredQuestion: 'Где такой P10F?' } })
+    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: restored, target: { photoIndex: 0, photoCount: 1, question: 'Где такой P10F?' } } } })
     expect((wrapper.get('input[maxlength="500"]').element as HTMLInputElement).value).toBe('Где такой P10F?')
     wrapper.unmount()
   })
@@ -115,10 +115,10 @@ describe('PhotoSearch', () => {
     const restored = new Blob(['restored'])
     const added = new Blob(['added'])
     const takePhoto = vi.fn().mockResolvedValue(added)
-    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: restored, restoredPhotoIndex: 1, restoredPhotoCount: 3, takePhoto } })
+    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: restored, target: { photoIndex: 1, photoCount: 3 } }, takePhoto } })
     await wrapper.findAll('button').find((button) => button.text() === 'Снять')!.trigger('click')
     await flushPromises()
-    expect(takePhoto).toHaveBeenCalledWith(0, 3, '')
+    expect(takePhoto).toHaveBeenCalledWith({ photoIndex: 0, photoCount: 3, question: '' })
     expect(wrapper.text()).toContain('2 из 3 кадров заполнено')
     wrapper.unmount()
   })
@@ -143,11 +143,12 @@ describe('PhotoSearch', () => {
   it('ищет по выбранной цели, затем меняет цель и фразу без отправки фото', async () => {
     const result = { ...choice(), state: 'results', selectedId: 'second', query: 'Приёмник P6F V5' }
     selectPhotoCandidate.mockResolvedValueOnce(result).mockResolvedValueOnce({ ...result, selectedId: 'first', query: 'P10F маркировка' })
-    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: capture } })
+    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: capture, target: {} } } })
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(wrapper.text()).toContain('P6F V5')
     expect(wrapper.findAll('button').some((button) => button.text() === 'Переснять 1')).toBe(false)
+    expect(wrapper.find('img').exists()).toBe(true)
     expect(wrapper.text()).toContain('Новый поиск')
     await wrapper.get('select').setValue('second')
     await wrapper.get('form').trigger('submit')
@@ -169,7 +170,7 @@ it('скрывает карточки предыдущей цели, даже е
     place: { id: 2, name: 'Коробка P6F', location: 'Ящик' }, photoIds: [], items: [], confidence: 'exact',
   }] })
   selectPhotoCandidate.mockRejectedValue(new Error('offline'))
-  const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: capture } })
+  const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: capture, target: {} } } })
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(wrapper.text()).toContain('Коробка P6F')
@@ -182,10 +183,57 @@ it('скрывает карточки предыдущей цели, даже е
   wrapper.unmount()
 })
 
+it('скрывает устаревший ответ сразу после смены цели', async () => {
+  startPhotoSearch.mockResolvedValue({ ...choice(), state: 'results', selectedId: 'second', query: 'Приёмник P6F V5', question: 'Где такой P10F?', answer: 'P10F нашёлся в мастерской.' })
+  selectPhotoCandidate.mockRejectedValue(new Error('offline'))
+  const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: capture, target: {} } } })
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).toContain('P10F нашёлся в мастерской.')
+  await wrapper.get('select').setValue('first')
+  expect(wrapper.text()).not.toContain('P10F нашёлся в мастерской.')
+  wrapper.unmount()
+})
+
+it('показывает карточки после сбоя ответа и повторяет только ответ', async () => {
+  startPhotoSearch.mockResolvedValue({ ...choice(), state: 'results', selectedId: 'first', query: 'Приёмник P10F', question: 'Где такой P10F?', answer: null, answerNeedsRefresh: true, matches: [{ place: { id: 1, name: 'Мастерская', location: 'Верхняя полка' }, photoIds: [], items: [{ id: 1, placeId: 1, name: 'Приёмник', details: 'P10F' }], confidence: 'exact' }] })
+  selectPhotoCandidate.mockResolvedValue({ ...choice(), state: 'results', selectedId: 'first', query: 'Приёмник P10F', question: 'Где такой P10F?', answer: 'Он на верхней полке.', answerNeedsRefresh: false })
+  const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: capture, target: {} } } })
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).toContain('Мастерская')
+  expect(wrapper.text()).toContain('Ответ требует обновления')
+  await wrapper.findAll('button').find((button) => button.text() === 'Повторить ответ')!.trigger('click')
+  await flushPromises()
+  expect(selectPhotoCandidate).toHaveBeenCalledWith('search', { candidateId: 'first', query: 'Приёмник P10F' })
+  expect(startPhotoSearch).toHaveBeenCalledTimes(1)
+  expect(wrapper.text()).toContain('Он на верхней полке.')
+  wrapper.unmount()
+})
+
+it('не меняет ключ после отклонения четвёртого файла перед повтором', async () => {
+  const captures = [new Blob(['one']), new Blob(['two']), new Blob(['three']), new Blob(['four'])]
+  startPhotoSearch.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(choice())
+  const wrapper = await mountSuspended(PhotoSearch)
+  const fileInput = wrapper.find('input[multiple]')
+  Object.defineProperty(fileInput.element, 'files', { configurable: true, value: captures.slice(0, 3) })
+  await fileInput.trigger('change')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  const firstKey = startPhotoSearch.mock.calls[0]![0]
+  Object.defineProperty(fileInput.element, 'files', { configurable: true, value: [captures[3]] })
+  await fileInput.trigger('change')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(startPhotoSearch.mock.calls[1]![0]).toBe(firstKey)
+  expect(startPhotoSearch.mock.calls[1]![1]).toHaveLength(3)
+  wrapper.unmount()
+})
+
 it('позволяет начать новый поиск и сохранить снимок камеры', async () => {
   let finishCapture!: (photo: Blob) => void
   const camera = new Promise<Blob>((resolve) => { finishCapture = resolve })
-  const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: capture, takePhoto: () => camera } })
+  const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: capture, target: {} }, takePhoto: () => camera } })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     startPhotoSearch.mockResolvedValueOnce({ ...choice(), expiresAt: new Date(Date.now() + 1000).toISOString() })
@@ -202,4 +250,19 @@ it('позволяет начать новый поиск и сохранить 
     wrapper.unmount()
     vi.useRealTimers()
   }
+})
+
+it('показывает продолжение в чате только при включённом помощнике и повторяет тот же поиск', async () => {
+  const { $api } = useNuxtApp()
+  vi.spyOn($api, 'getAssistantStatus').mockResolvedValue({ enabled: true })
+  const continuePhotoSearch = vi.spyOn($api, 'continuePhotoSearch').mockResolvedValue({ conversationId: '00000000-0000-4000-8000-000000000001' })
+  const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: capture, target: {} } } })
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  const button = wrapper.findAll('button').find((entry) => entry.text() === 'Продолжить в чате')
+  expect(button).toBeDefined()
+  await button!.trigger('click')
+  await flushPromises()
+  expect(continuePhotoSearch).toHaveBeenCalledWith('search')
+  wrapper.unmount()
 })

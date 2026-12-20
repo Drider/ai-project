@@ -7,6 +7,13 @@ const pageLimit = z.number().int().min(1).max(100).default(50)
 const placeInput = z.object({ name: z.string().trim().min(1).max(100), location: z.string().trim().min(1).max(200), hint: z.string().trim().max(300).nullable() })
 const placePatch = z.object({ name: placeInput.shape.name.optional(), location: placeInput.shape.location.optional(), hint: placeInput.shape.hint.optional() })
 const itemInput = z.object({ name: z.string().trim().min(1).max(200), details: z.string().trim().max(300).nullable() })
+const photoSearchCandidate = z.object({ id: uuid, name: z.string(), details: z.string().nullable(), photoIndexes: z.array(z.number().int().nonnegative()) }).strict()
+const photoSearchMatch = z.object({
+  place: z.object({ id, name: z.string(), location: z.string() }).strict(),
+  photoIds: z.array(id),
+  items: z.array(z.object({ id, placeId: id, name: z.string(), details: z.string().nullable() }).strict()),
+  confidence: z.enum(['exact', 'possible']),
+}).strict()
 
 export const toolNames = [
   'search_inventory', 'list_places', 'get_place', 'get_item', 'count_inventory',
@@ -62,6 +69,9 @@ export const actionType = z.enum(['create_place', 'update_place', 'add_items', '
 export const decideActionInput = z.object({ decision: z.enum(['confirm', 'reject']) }).strict()
 export const sendMessageInput = z.object({ clientRequestId: uuid, text: z.string().trim().min(1).max(2000) }).strict()
 export type SendMessageInput = z.infer<typeof sendMessageInput>
+export const assistantPhotoMessageRequestId = uuid
+export const assistantPhotoSelectionInput = z.object({ clientRequestId: uuid, candidateId: uuid, query: z.string().trim().min(1).max(500).optional() }).strict()
+export type AssistantPhotoSelectionInput = z.infer<typeof assistantPhotoSelectionInput>
 
 export const sourceRef = z.object({ toolCallId: z.string().min(1), entity: z.enum(['item', 'place']), entityId: id, placeId: id, match: z.enum(['direct', 'possible']) }).strict()
 export type SourceRef = z.infer<typeof sourceRef>
@@ -89,15 +99,31 @@ export const turnView = z.object({ id: uuid, conversationId: uuid, status: turnS
 export type TurnView = z.infer<typeof turnView>
 export const conversationSummary = z.object({ id: uuid, title: z.string(), createdAt: z.string(), updatedAt: z.string(), activeTurnId: uuid.nullable(), pendingActionId: uuid.nullable() })
 export type ConversationSummary = z.infer<typeof conversationSummary>
+export const assistantStatus = z.object({ enabled: z.boolean() }).strict()
+export type AssistantStatus = z.infer<typeof assistantStatus>
 export const conversationListPage = z.object({ items: z.array(conversationSummary), nextCursor: z.string().nullable() })
 export type ConversationListPage = z.infer<typeof conversationListPage>
 export const assistantEventPart = z.discriminatedUnion('type', [
   z.object({ type: z.literal('user_message'), text: z.string(), clientRequestId: uuid.optional() }),
+  z.object({ type: z.literal('photo_message'), searchId: uuid, photoIds: z.array(uuid).min(1).max(3), text: z.string(), clientRequestId: uuid }).strict(),
+  z.object({ type: z.literal('photo_selection'), sourceTurnId: uuid, candidateId: uuid, query: z.string().nullable(), clientRequestId: uuid }).strict(),
   z.object({ type: z.literal('assistant_reply'), reply: assistantReply }),
   z.object({ type: z.literal('tool_call'), toolCallId: z.string(), name: toolName, input: z.unknown().optional() }),
   z.object({ type: z.literal('tool_result'), toolCallId: z.string(), outcome: toolOutcome }),
   z.object({ type: z.literal('action'), actionId: uuid, state: actionView.optional() }),
   z.object({ type: z.literal('notice'), code: z.string(), text: z.string() }),
+  z.object({
+    type: z.literal('photo_search'),
+    searchId: uuid.optional(),
+    photoIds: z.array(uuid).max(3),
+    candidates: z.array(photoSearchCandidate).max(12),
+    state: z.enum(['choose', 'results', 'unreadable']),
+    selectedId: uuid.nullable(),
+    query: z.string().nullable(),
+    question: z.string().nullable(),
+    answer: z.string().nullable(),
+    matches: z.array(photoSearchMatch).max(3),
+  }).strict(),
 ])
 export type AssistantEventPart = z.infer<typeof assistantEventPart>
 export const assistantEvent = z.object({ id: uuid, sequence: z.number().int().positive(), conversationId: uuid, turnId: uuid.optional(), createdAt: z.string(), part: assistantEventPart })

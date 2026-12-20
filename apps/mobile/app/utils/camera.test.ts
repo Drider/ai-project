@@ -1,7 +1,7 @@
 import type { RestoredListenerEvent } from '@capacitor/app'
 import { Camera } from '@capacitor/camera'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { restorePhoto, takePhoto } from './camera'
+import { restorePhoto, takeAssistantPhoto, takePhoto } from './camera'
 
 vi.mock('@capacitor/camera', () => ({
   Camera: { getPhoto: vi.fn() },
@@ -55,7 +55,7 @@ it('после выгрузки приложения возвращает сни
   void takeQuickSearchPhoto()
 
   const event = restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' })
-  await expect(restorePhoto(event)).resolves.toMatchObject({ kind: 'quick-search', photo: expect.any(Blob), photoCount: 1 })
+  await expect(restorePhoto(event)).resolves.toMatchObject({ kind: 'quick-search', photo: expect.any(Blob), target: { photoCount: 1 } })
   await expect(restorePhoto(event)).resolves.toBeNull()
 })
 
@@ -63,38 +63,61 @@ it('восстанавливает снимок камеры в слоте бы�
   localStorage.clear()
   const { takeQuickSearchPhoto } = await import('./camera')
   vi.mocked(Camera.getPhoto).mockImplementationOnce(() => new Promise(() => {}))
-  void takeQuickSearchPhoto(2, 3)
+  void takeQuickSearchPhoto({ photoIndex: 2, photoCount: 3 })
 
   await expect(restorePhoto(restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' })))
-    .resolves.toMatchObject({ kind: 'quick-search', photoIndex: 2, photo: expect.any(Blob) })
+    .resolves.toMatchObject({ kind: 'quick-search', target: { photoIndex: 2 }, photo: expect.any(Blob) })
 })
 
 it('сохраняет индекс и число кадров для свежего компонента после перезапуска', async () => {
   localStorage.clear()
   const { takeQuickSearchPhoto } = await import('./camera')
   vi.mocked(Camera.getPhoto).mockImplementationOnce(() => new Promise(() => {}))
-  void takeQuickSearchPhoto(1, 3)
+  void takeQuickSearchPhoto({ photoIndex: 1, photoCount: 3 })
   await expect(restorePhoto(restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' })))
-    .resolves.toMatchObject({ kind: 'quick-search', photoIndex: 1, photoCount: 3 })
+    .resolves.toMatchObject({ kind: 'quick-search', target: { photoIndex: 1, photoCount: 3 } })
 })
 
 it('восстанавливает введённый вопрос и очищает его из временных camera metadata', async () => {
   localStorage.clear()
   const { takeQuickSearchPhoto } = await import('./camera')
   vi.mocked(Camera.getPhoto).mockImplementationOnce(() => new Promise(() => {}))
-  void takeQuickSearchPhoto(1, 3, 'Где такой P10F?')
-  expect(localStorage.getItem('gde-camera-question')).toBe('Где такой P10F?')
+  void takeQuickSearchPhoto({ photoIndex: 1, photoCount: 3, question: 'Где такой P10F?' })
+  expect(JSON.parse(localStorage.getItem('gde-camera-target')!).question).toBe('Где такой P10F?')
   const restored = await restorePhoto(restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' }))
-  expect(restored).toMatchObject({ kind: 'quick-search', question: 'Где такой P10F?' })
+  expect(restored).toMatchObject({ kind: 'quick-search', target: { question: 'Где такой P10F?' } })
   expect(localStorage.getItem('gde-camera-question')).toBeNull()
+})
+
+it('не восстанавливает слот камеры за пределами набора из трёх кадров', async () => {
+  const { takeQuickSearchPhoto } = await import('./camera')
+  await expect(takeQuickSearchPhoto({ photoIndex: 3, photoCount: 3 })).resolves.toBeNull()
+  await expect(restorePhoto(restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' }))).resolves.toBeNull()
+  expect(Camera.getPhoto).not.toHaveBeenCalled()
+})
+
+it('восстанавливает метаданные камеры в прежнем текстовом формате', async () => {
+  localStorage.setItem('gde-camera-target', 'quick-search:1:3')
+  await expect(restorePhoto(restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' })))
+    .resolves.toMatchObject({ kind: 'quick-search', target: { photoIndex: 1, photoCount: 3 } })
 })
 
 it('удаляет временный вопрос после завершения или отмены съёмки', async () => {
   const { takeQuickSearchPhoto } = await import('./camera')
   vi.mocked(Camera.getPhoto).mockResolvedValueOnce({ base64String: 'AQIDBA==', format: 'jpeg' } as never)
-  await takeQuickSearchPhoto(0, 1, 'Где такой P10F?')
+  await takeQuickSearchPhoto({ photoIndex: 0, photoCount: 1, question: 'Где такой P10F?' })
   expect(localStorage.getItem('gde-camera-question')).toBeNull()
   vi.mocked(Camera.getPhoto).mockRejectedValueOnce(new Error('User cancelled photos app.'))
-  await expect(takeQuickSearchPhoto(0, 1, 'А где коробка?')).resolves.toBeNull()
+  await expect(takeQuickSearchPhoto({ photoIndex: 0, photoCount: 1, question: 'А где коробка?' })).resolves.toBeNull()
   expect(localStorage.getItem('gde-camera-question')).toBeNull()
+})
+
+it('после выгрузки приложения возвращает снимок в чат, из которого запускали камеру', async () => {
+  localStorage.clear()
+  vi.mocked(Camera.getPhoto).mockImplementationOnce(() => new Promise(() => {}))
+  const conversationId = '00000000-0000-4000-8000-000000000221'
+  void takeAssistantPhoto({ conversationId, photoIndex: 1, photoCount: 2, question: 'Где такой приёмник?' })
+  expect(JSON.parse(localStorage.getItem('gde-camera-target')!)).toMatchObject({ kind: 'assistant', conversationId, photoIndex: 1, photoCount: 2 })
+  await expect(restorePhoto(restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' })))
+    .resolves.toMatchObject({ kind: 'assistant', target: { conversationId, photoIndex: 1, photoCount: 2, question: 'Где такой приёмник?' }, photo: expect.any(Blob) })
 })

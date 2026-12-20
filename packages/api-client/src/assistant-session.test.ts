@@ -79,6 +79,23 @@ describe('assistant conversation session', () => {
     session.dispose()
   })
 
+  it('reuses a photo message request ID after the server response is lost', async () => {
+    const ids = ['00000000-0000-4000-8000-000000000110', '00000000-0000-4000-8000-000000000111']
+    const photo = new Blob(['photo'], { type: 'image/jpeg' })
+    const sends: Array<{ clientRequestId: string; text: string; photos: Blob[] }> = []
+    let first = true
+    const session = createAssistantSession(fakeClient({
+      async getConversation() { return page({ conversation: conversation('C') }) },
+      async sendPhotoMessage(_id, input) { sends.push(input); if (first) { first = false; throw Object.assign(new Error('offline'), { code: 'network' }) } return turn(randomUUID(), 'queued') },
+    }), { uuid: () => ids.shift()! })
+    await session.open('C')
+    await session.sendPhotos('', [photo])
+    await session.sendPhotos('', [photo])
+    expect(sends[0]?.clientRequestId).toBe(sends[1]?.clientRequestId)
+    expect(sends[1]?.text).toBe('')
+    session.dispose()
+  })
+
   it('rereads action state after a confirmation network error before enabling retry', async () => {
     let reads = 0
     const client = fakeClient({

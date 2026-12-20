@@ -17,7 +17,7 @@ export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoS
   function errorResponse(c: Context, error: unknown) {
     if (!(error instanceof PhotoSearchError)) return modelErrorResponse(c, error, admission)
     if (error.code === 'request_limit' && error.resetAt) return requestLimitResponse(c, error.resetAt)
-    const status = { invalid_request: 400, not_found: 404, idempotency_conflict: 409, photo_search_expired: 410, request_limit: 429 } as const
+    const status = { invalid_request: 400, not_found: 404, idempotency_conflict: 409, photo_search_expired: 410, request_limit: 429, assistant_disabled: 503 } as const
     return c.json({ error: error.code, message: error.message }, status[error.code])
   }
 
@@ -65,5 +65,9 @@ export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoS
         const photo = await service.readPhoto(c.req.param('id'), c.req.param('photoId'))
         return c.body(new Uint8Array(photo.data), 200, { 'Content-Type': photo.mediaType, 'X-Content-Type-Options': 'nosniff' })
       } catch (error) { return errorResponse(c, error) }
+    })
+    .post('/photo-searches/:id/continue', (c) => {
+      try { return c.json(service.continueToConversation(c.req.param('id'))) }
+      catch (error) { return errorResponse(c, error) }
     })
 }

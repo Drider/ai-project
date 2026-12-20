@@ -17,11 +17,14 @@ import type {
   ConversationSummary,
   TurnView,
   ActionView,
+  AssistantStatus,
   SendMessageInput,
+  AssistantPhotoSelectionInput,
   PhotoSearchSelection,
   PhotoSearchView,
+  PhotoSearchContinueResult,
 } from '@gde/contracts'
-import { actionView, conversationListPage, conversationPage, conversationSummary, photoSearchView, turnView } from '@gde/contracts'
+import { actionView, assistantStatus, conversationListPage, conversationPage, conversationSummary, photoSearchContinueResult, photoSearchView, turnView } from '@gde/contracts'
 import type { AppType } from '@gde/api/app'
 
 export { removeItemById, replaceItemById } from './item-state.ts'
@@ -65,10 +68,16 @@ export interface ApiClient {
   getPhotoSearch(id: string): Promise<PhotoSearchView>
   selectPhotoCandidate(id: string, input: PhotoSearchSelection): Promise<PhotoSearchView>
   loadPhotoSearchPhoto(id: string, photoId: string): Promise<Blob>
+  continuePhotoSearch(id: string): Promise<PhotoSearchContinueResult>
+  getAssistantStatus(): Promise<AssistantStatus>
   createConversation(): Promise<ConversationSummary>
+  deleteConversation(id: string): Promise<void>
   listConversations(page?: { cursor?: string; limit?: number }): Promise<ConversationListPage>
   getConversation(id: string, page?: { cursor?: string; limit?: number; afterSequence?: number }): Promise<ConversationPage>
+  loadConversationPhoto(conversationId: string, photoId: string): Promise<Blob>
   sendMessage(id: string, input: SendMessageInput): Promise<TurnView>
+  sendPhotoMessage(id: string, input: { clientRequestId: string; text: string; photos: Blob[] }): Promise<TurnView>
+  selectAssistantPhotoCandidate(id: string, sourceTurnId: string, input: AssistantPhotoSelectionInput): Promise<TurnView>
   getTurn(conversationId: string, turnId: string): Promise<TurnView>
   getAction(conversationId: string, actionId: string): Promise<ActionView>
   decideAction(conversationId: string, actionId: string, decision: 'confirm' | 'reject'): Promise<ActionView>
@@ -215,13 +224,35 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
     loadPhotoSearchPhoto: (id, photoId) => blob(() => authorizedFetch(`${baseUrl}/api/photo-searches/${encodeURIComponent(id)}/photos/${encodeURIComponent(photoId)}`, { cache: 'no-store' })),
 
+    continuePhotoSearch: (id) => validated(() => authorizedFetch(`${baseUrl}/api/photo-searches/${encodeURIComponent(id)}/continue`, { method: 'POST', cache: 'no-store' }), photoSearchContinueResult),
+
+    getAssistantStatus: () => validated(() => authorizedFetch(`${baseUrl}/api/assistant/status`, { cache: 'no-store' }), assistantStatus),
+
     createConversation: () => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations`, { method: 'POST' }), conversationSummary),
+
+    deleteConversation: (id) => empty(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' })),
 
     listConversations: (page) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations${queryString(page)}`), conversationListPage),
 
     getConversation: (id, page) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(id)}${queryString(page)}`), conversationPage),
 
+    loadConversationPhoto: (conversationId, photoId) => blob(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/photos/${encodeURIComponent(photoId)}`, { cache: 'no-store' })),
+
     sendMessage: (id, input) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(id)}/messages`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    }), turnView),
+
+    sendPhotoMessage: (id, input) => {
+      const form = new FormData()
+      form.set('clientRequestId', input.clientRequestId)
+      if (input.text.trim()) form.set('text', input.text.trim())
+      input.photos.forEach((photo, index) => form.append('photos', photo, `photo-${index + 1}.jpg`))
+      return validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(id)}/photo-messages`, {
+        method: 'POST', body: form,
+      }), turnView)
+    },
+
+    selectAssistantPhotoCandidate: (id, sourceTurnId, input) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(id)}/turns/${encodeURIComponent(sourceTurnId)}/photo-selection`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
     }), turnView),
 

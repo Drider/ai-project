@@ -2,9 +2,11 @@
 import { App } from '@capacitor/app'
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
 import { restorePhoto } from './utils/camera'
+import type { RestoredAssistantPhoto, RestoredQuickSearchPhoto } from './utils/camera'
 
 const restoredCapture = useState<{ placeId: number; photo: Blob } | null>('restored-camera-photo', () => null)
-const restoredSearchPhoto = useState<{ photo: Blob; photoIndex?: number; photoCount?: number; question?: string } | null>('restored-quick-search-photo', () => null)
+const restoredSearchPhoto = useState<RestoredQuickSearchPhoto | null>('restored-quick-search-photo', () => null)
+const restoredAssistantPhoto = useState<(RestoredAssistantPhoto & { conversationId: string }) | null>('restored-assistant-photo', () => null)
 const router = useRouter()
 let restoredListener: PluginListenerHandle | null = null
 
@@ -15,8 +17,11 @@ onMounted(async () => {
       const restored = await restorePhoto(event)
       if (!restored) return
       if (restored.kind === 'quick-search') {
-        restoredSearchPhoto.value = { photo: restored.photo, ...(restored.photoIndex !== undefined ? { photoIndex: restored.photoIndex } : {}), ...(restored.photoCount !== undefined ? { photoCount: restored.photoCount } : {}), ...(restored.question ? { question: restored.question } : {}) }
+        restoredSearchPhoto.value = { photo: restored.photo, target: restored.target }
         await router.replace('/')
+      } else if (restored.kind === 'assistant') {
+        restoredAssistantPhoto.value = { photo: restored.photo, target: restored.target, conversationId: restored.target.conversationId }
+        await router.replace(`/assistant/${encodeURIComponent(restored.target.conversationId)}`)
       } else {
         restoredCapture.value = { placeId: restored.placeId, photo: restored.photo }
         await router.replace(`/places/${restored.placeId}`)

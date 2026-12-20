@@ -24,6 +24,8 @@ import { configureTelemetrySink } from './telemetry/metrics.ts'
 import { createAiAdmission } from './llm/admission.ts'
 import { createPhotoSearchRepository } from './photo-search/repository.ts'
 import { createPhotoSearchCleanup } from './photo-search/cleanup.ts'
+import { createPhotoSearchService } from './photo-search/service.ts'
+import { createInventoryLookup } from './llm/search-inventory.ts'
 
 const env = readEnv()
 await mkdir(env.dataDir, { recursive: true })
@@ -76,6 +78,16 @@ const models = createModels({
   assistantModel: env.assistantModel,
   economyModel: env.economyModel,
 }, admission)
+const searchInventory = createInventoryLookup(store, models, admission)
+const photoSearchService = createPhotoSearchService({
+  repository: photoSearchRepository,
+  photos: temporaryPhotos,
+  store,
+  models,
+  searchInventory,
+  admission,
+  assistant: { enabled: env.assistantEnabled && !!env.embeddingModel, repository },
+})
 let assistantWorker: ReturnType<typeof createAssistantWorker> | null = null
 let assistantDependencies = { enabled: false as boolean, repository, actions: createActionService({ db, inventory, repository, clock: { now: () => new Date().toISOString() } }) }
 
@@ -85,7 +97,7 @@ if (env.assistantEnabled && env.embeddingModel) {
   const search = createInventorySearch({ db, index, embeddings, queries })
   const actions = assistantDependencies.actions
   const tools = createToolRegistry({ queries, search, actions, repository })
-  const runner = createAssistantRunner({ repository, tools, model: createAssistantModel(models.assistant ?? models.text, INVENTORY_ASSISTANT_SYSTEM_PROMPT), modelId: env.assistantModel, clock: { now: () => new Date().toISOString(), monotonic: () => performance.now() } })
+  const runner = createAssistantRunner({ repository, tools, model: createAssistantModel(models.assistant ?? models.text, INVENTORY_ASSISTANT_SYSTEM_PROMPT), modelId: env.assistantModel, photoSearch: photoSearchService, clock: { now: () => new Date().toISOString(), monotonic: () => performance.now() } })
   const indexer = createIndexer({ index, embeddings, clock: { now: () => new Date().toISOString() } })
   assistantWorker = createAssistantWorker({ repository, runner, indexer })
   assistantDependencies = { enabled: true, repository, actions }
@@ -99,7 +111,9 @@ const app = createApp({
   corsOrigins: env.corsOrigins,
   gitSha: env.gitSha,
   photoWarningBytes: env.photoStorageWarningBytes,
-  photoSearch: { repository: photoSearchRepository, photos: temporaryPhotos },
+  photoSearch: { repository: photoSearchRepository, photos: temporaryPhotos, cleanup: photoCleanup },
+  photoSearchService,
+  searchInventory,
   assistant: { ...assistantDependencies, admission },
   admission,
 })

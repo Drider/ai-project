@@ -17,11 +17,11 @@ it('после перезапуска удаляет просроченные и
     const repository = createPhotoSearchRepository(db)
     repository.create({ id: 'expired', clientRequestId: 'old', digest: 'digest-1', expiresAt: 1800_000, question: 'Где такой P10F?' })
     repository.create({ id: 'active', clientRequestId: 'new', digest: 'digest-2', expiresAt: 1800_001 })
-    const expired = await repository.savePhoto('expired', photos, bytes, 'image/jpeg')
+    const expired = (await repository.savePhotos('expired', photos, [{ bytes, mediaType: 'image/jpeg' }]))[0]!
     repository.describe('expired', { candidates: [], primaryId: null })
     repository.select('expired', { candidateId: 'candidate', query: 'P10F', matches: [] })
     repository.answer('expired', { text: 'На верхней полке.', contextFingerprint: 'fingerprint' })
-    const active = await repository.savePhoto('active', photos, bytes, 'image/jpeg')
+    const active = (await repository.savePhotos('active', photos, [{ bytes, mediaType: 'image/jpeg' }]))[0]!
     const orphan = await photos.save(bytes, 'image/jpeg')
     db.close()
     db = openDatabase(dbPath)

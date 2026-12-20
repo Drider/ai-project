@@ -15,9 +15,12 @@ describe('assistant HTTP routes', () => {
     const conversationId = randomUUID()
     const actionId = randomUUID()
     const paths = [
+      ['GET', '/api/assistant/status'],
       ['POST', '/api/assistant/conversations'], ['GET', '/api/assistant/conversations'],
       ['GET', `/api/assistant/conversations/${conversationId}`],
       ['POST', `/api/assistant/conversations/${conversationId}/messages`],
+      ['POST', `/api/assistant/conversations/${conversationId}/photo-messages`],
+      ['POST', `/api/assistant/conversations/${conversationId}/turns/${randomUUID()}/photo-selection`],
       ['GET', `/api/assistant/conversations/${conversationId}/turns/${randomUUID()}`],
       ['GET', `/api/assistant/conversations/${conversationId}/actions/${actionId}`],
       ['POST', `/api/assistant/conversations/${conversationId}/actions/${actionId}/decision`],
@@ -84,5 +87,6 @@ describe('assistant HTTP routes', () => {
     const response = await disabledApp.request('/api/assistant/conversations', { method: 'POST', headers })
     expect(response.status).toBe(503)
     expect(await response.json()).toMatchObject({ error: 'assistant_disabled' })
+    expect(await (await disabledApp.request('/api/assistant/status', { headers })).json()).toEqual({ enabled: false })
   })
 })

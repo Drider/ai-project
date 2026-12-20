@@ -9,11 +9,14 @@ const headingId = useId()
 const cameraInput = ref<HTMLInputElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const photo = shallowRef<Blob | null>(null)
-const pendingPhotos = shallowRef<Blob[]>([])
+type PhotoFrame = { blob: Blob | null; url: string; pending: boolean }
+const frames = shallowRef<PhotoFrame[]>([])
+const pendingPhotos = computed(() => frames.value.filter(({ pending, blob }) => pending && blob).map(({ blob }) => blob!))
 const question = ref('')
 const preview = ref('')
-const photoPreviews = ref<string[]>([])
+const photoPreviews = computed(() => frames.value.map(({ url }) => url))
 const result = ref<PhotoSearchView | null>(null)
+const assistantAvailable = ref(false)
 const candidateId = ref('')
 const query = ref('')
 const status = ref('')
@@ -30,12 +33,12 @@ let expiryTimer: ReturnType<typeof setTimeout> | undefined
 const candidate = computed(() => result.value?.candidates.find((entry) => entry.id === candidateId.value))
 const showMatches = computed(() => result.value?.state === 'results'
   && candidateId.value === result.value.selectedId && query.value.trim() === result.value.query && !busy.value)
+const showAnswer = computed(() => !!result.value?.answer && showMatches.value)
 
 function previewPhoto(blob?: Blob) {
-  if (preview.value) URL.revokeObjectURL(preview.value)
-  photoPreviews.value.forEach((url) => URL.revokeObjectURL(url))
-  photoPreviews.value = blob ? [URL.createObjectURL(blob)] : []
-  preview.value = photoPreviews.value.at(-1) ?? ''
+  frames.value.forEach(({ url }) => URL.revokeObjectURL(url))
+  frames.value = blob ? [{ blob, url: URL.createObjectURL(blob), pending: true }] : []
+  preview.value = frames.value.at(-1)?.url ?? ''
 }
 
 function reset() {
@@ -47,7 +50,6 @@ function reset() {
   errorMessage.value = ''
   requestId = ''
   photo.value = null
-  pendingPhotos.value = []
   question.value = ''
   result.value = null
   previewPhoto()
@@ -59,41 +61,44 @@ function expire() {
 }
 
 function usePhoto(blob: Blob, replaceIndex?: number) {
-  if (requestId && !result.value) requestId = ''
-  if (!pendingPhotos.value.length) reset()
   if (blob.size > 10 * 1024 * 1024) {
     errorMessage.value = 'Выберите снимок размером до 10 МиБ.'
     return
   }
-  if (replaceIndex !== undefined && replaceIndex < pendingPhotos.value.length) {
-    const oldUrl = photoPreviews.value[replaceIndex]
-    if (oldUrl) URL.revokeObjectURL(oldUrl)
-    pendingPhotos.value = pendingPhotos.value.map((current, index) => index === replaceIndex ? blob : current)
-    photoPreviews.value = photoPreviews.value.map((current, index) => index === replaceIndex ? URL.createObjectURL(blob) : current)
-    photo.value = blob
-    preview.value = photoPreviews.value.at(-1) ?? ''
-    return
-  }
-  if (pendingPhotos.value.length >= 3) {
+  if (replaceIndex !== undefined && replaceIndex >= 3) {
     errorMessage.value = 'Можно добавить не более трёх снимков.'
     return
   }
-  pendingPhotos.value = [...pendingPhotos.value, blob]
+  if (replaceIndex === undefined && pendingPhotos.value.length >= 3) {
+    errorMessage.value = 'Можно добавить не более трёх снимков.'
+    return
+  }
+  if (requestId && !result.value) requestId = ''
+  if (!pendingPhotos.value.length) reset()
+  if (replaceIndex !== undefined && replaceIndex < pendingPhotos.value.length) {
+    const oldFrame = frames.value[replaceIndex]!
+    URL.revokeObjectURL(oldFrame.url)
+    frames.value = frames.value.map((current, index) => index === replaceIndex ? { blob, url: URL.createObjectURL(blob), pending: true } : current)
+    photo.value = blob
+    preview.value = frames.value.at(-1)?.url ?? ''
+    return
+  }
+  const frame = { blob, url: URL.createObjectURL(blob), pending: true }
+  frames.value = [...frames.value, frame]
   photo.value = blob
-  photoPreviews.value = [...photoPreviews.value, URL.createObjectURL(blob)]
-  preview.value = photoPreviews.value.at(-1) ?? ''
+  preview.value = frame.url
 }
 
 function removePhoto(index: number) {
   if (requestId && !result.value) requestId = ''
-  const [url] = photoPreviews.value.splice(index, 1)
-  if (url) URL.revokeObjectURL(url)
-  pendingPhotos.value = pendingPhotos.value.filter((_, position) => position !== index)
+  const removed = frames.value[index]
+  if (removed) URL.revokeObjectURL(removed.url)
+  frames.value = frames.value.filter((_, position) => position !== index)
   photo.value = pendingPhotos.value.at(-1) ?? null
-  preview.value = photoPreviews.value.at(-1) ?? ''
+  preview.value = frames.value.at(-1)?.url ?? ''
 }
 
-watch(question, () => { if (requestId && !result.value) requestId = '' })
+watch(question, (next, previous) => { if (requestId && !result.value && next.trim() !== previous.trim()) requestId = '' })
 
 function useFile(event: Event) {
   const input = event.target as HTMLInputElement
@@ -112,7 +117,7 @@ function showResult(view: PhotoSearchView) {
   if (remaining <= 0) return expire()
   result.value = view
   photo.value = null
-  pendingPhotos.value = []
+  frames.value = frames.value.map(({ url }) => ({ blob: null, url, pending: false }))
   candidateId.value = view.selectedId ?? ''
   query.value = view.query ?? ''
   restoreId.value = null
@@ -169,7 +174,7 @@ function start() {
 function searchSelected() {
   const id = result.value?.id
   if (!id || !candidateId.value || !query.value.trim()) return
-  void perform('Ищу в каталоге…', async (current) => {
+  void perform(result.value?.answerNeedsRefresh ? 'Повторяю ответ…' : 'Ищу в каталоге…', async (current) => {
     const view = await $api.selectPhotoCandidate(id, { candidateId: candidateId.value, query: query.value.trim() })
     if (current()) showResult(view)
   }, 'Не удалось выполнить поиск. Попробуйте ещё раз.')
@@ -183,11 +188,20 @@ function restore() {
     if (!current()) return
     const blobs = await Promise.all(view.photoIds.map((photoId) => $api.loadPhotoSearchPhoto(view.id, photoId)))
     if (!current()) return
-    photoPreviews.value.forEach((url) => URL.revokeObjectURL(url))
-    photoPreviews.value = blobs.map((blob) => URL.createObjectURL(blob))
-    preview.value = photoPreviews.value.at(-1) ?? ''
+    frames.value.forEach(({ url }) => URL.revokeObjectURL(url))
+    frames.value = blobs.map((blob) => ({ blob: null, url: URL.createObjectURL(blob), pending: false }))
+    preview.value = frames.value.at(-1)?.url ?? ''
     showResult(view)
   }, 'Не удалось восстановить поиск. Попробуйте ещё раз.')
+}
+
+function continueInChat() {
+  const searchId = result.value?.id
+  if (!searchId || !assistantAvailable.value) return
+  void perform('Переношу поиск в диалог…', async (current) => {
+    const { conversationId } = await $api.continuePhotoSearch(searchId)
+    if (current()) await navigateTo(`/assistant/${conversationId}`)
+  }, 'Не удалось продолжить поиск в чате. Попробуйте ещё раз.')
 }
 
 watch(() => props.restoredPhoto, (blob) => {
@@ -197,6 +211,7 @@ watch(() => props.restoredPhoto, (blob) => {
 }, { immediate: true })
 
 onMounted(() => {
+  void $api.getAssistantStatus().then(({ enabled }) => { assistantAvailable.value = enabled }).catch(() => { assistantAvailable.value = false })
   if (photo.value) return
   restoreId.value = sessionStorage.getItem(storageKey)
   restore()
@@ -241,7 +256,10 @@ onBeforeUnmount(() => {
     <p v-if="errorMessage" role="alert" class="text-sm text-error">{{ errorMessage }}</p>
     <UButton v-if="restoreId && errorMessage" type="button" variant="outline" @click="restore">Восстановить поиск</UButton>
     <p v-if="result?.state === 'unreadable'" role="status">Предметы на фото не различимы. Попробуйте переснять или воспользуйтесь текстовым поиском.</p>
-    <UButton v-if="result" type="button" variant="outline" class="justify-self-start" @click="reset">Новый поиск</UButton>
+    <div v-if="result" class="flex flex-wrap gap-2">
+      <UButton v-if="assistantAvailable" type="button" variant="outline" :disabled="busy" @click="continueInChat">Продолжить в чате</UButton>
+      <UButton type="button" variant="outline" @click="reset">Новый поиск</UButton>
+    </div>
 
     <template v-if="result?.candidates.length">
       <div v-if="candidate">
@@ -265,7 +283,9 @@ onBeforeUnmount(() => {
         <UButton type="submit" class="justify-self-start" :disabled="busy || !candidateId || !query.trim()">Найти предмет</UButton>
       </form>
     </template>
-    <p v-if="result?.answer" class="text-sm">{{ result.answer }}</p>
+    <p v-if="result?.answerNeedsRefresh" role="alert" class="text-sm text-error">Ответ требует обновления. Карточки поиска сохранены.</p>
+    <UButton v-if="result?.answerNeedsRefresh && showMatches" type="button" variant="outline" class="justify-self-start" @click="searchSelected">Повторить ответ</UButton>
+    <p v-if="showAnswer" class="text-sm">{{ result?.answer }}</p>
     <div v-if="result && showMatches" class="grid gap-2" aria-label="Результаты поиска по фото">
       <h3 v-if="result.matches.length" class="font-semibold">Похожие вещи в каталоге</h3>
       <AskResults :matches="result.matches" />

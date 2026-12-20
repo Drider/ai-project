@@ -16,6 +16,7 @@ import type { createAiAdmission } from './llm/admission.ts'
 import { createInventoryLookup } from './llm/search-inventory.ts'
 import type { PhotoSearchRepository } from './photo-search/repository.ts'
 import { createPhotoSearchService } from './photo-search/service.ts'
+import type { createPhotoSearchService as PhotoSearchServiceFactory } from './photo-search/service.ts'
 import { createPhotoSearchRoutes } from './routes/photo-search.ts'
 
 type AiAdmission = ReturnType<typeof createAiAdmission>
@@ -30,7 +31,9 @@ export interface AppDeps {
   photoWarningBytes: number
   assistant?: AssistantRouteDeps
   admission?: AiAdmission
-  photoSearch?: { repository: PhotoSearchRepository; photos: PhotoStorage; now?: () => number }
+  searchInventory?: ReturnType<typeof createInventoryLookup>
+  photoSearch?: { repository: PhotoSearchRepository; photos: PhotoStorage; cleanup?: { run(): Promise<void> }; now?: () => number }
+  photoSearchService?: ReturnType<typeof PhotoSearchServiceFactory>
 }
 
 export function createApp(deps: AppDeps) {
@@ -38,10 +41,11 @@ export function createApp(deps: AppDeps) {
     error: 'unauthorized' as const,
     message: 'Токен доступа неверен или отсутствует.',
   }
-  const searchInventory = createInventoryLookup(deps.store, deps.models, deps.admission)
-  const photoSearch = deps.photoSearch && createPhotoSearchService({
+  const searchInventory = deps.searchInventory ?? createInventoryLookup(deps.store, deps.models, deps.admission)
+  const photoSearch = deps.photoSearchService ?? (deps.photoSearch && createPhotoSearchService({
     ...deps.photoSearch, store: deps.store, models: deps.models, admission: deps.admission, searchInventory,
-  })
+    assistant: { enabled: !!deps.assistant?.enabled, repository: deps.assistant?.repository },
+  }))
   const api = new Hono()
     .get('/health', (c) => c.json({ status: 'ok' as const, sha: deps.gitSha }))
     .use('*', bearerAuth({
@@ -55,7 +59,13 @@ export function createApp(deps: AppDeps) {
     .route('/', createPhotoRoutes(deps.store, deps.photos))
     .route('/', createStorageRoutes(deps.photos, deps.photoWarningBytes))
     .route('/', createAskRoutes(deps.store, searchInventory, deps.admission))
-    .route('/', createAssistantRoutes(deps.assistant))
+    .route('/', createAssistantRoutes({
+      ...deps.assistant,
+      enabled: deps.assistant?.enabled ?? false,
+      photos: deps.photoSearch?.photos,
+      photoSearch,
+      cleanupConversationPhotos: deps.photoSearch?.cleanup ? () => deps.photoSearch!.cleanup!.run() : undefined,
+    }))
     .route('/', createPhotoSearchRoutes(photoSearch, deps.admission))
 
   return new Hono()

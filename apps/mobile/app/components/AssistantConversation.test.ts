@@ -13,7 +13,7 @@ function state(): AssistantSessionState {
     { id: randomUUID(), sequence: 1, conversationId, createdAt: '2026-01-01T00:00:00.000Z', part: { type: 'assistant_reply', reply: { kind: 'answer', text: 'Возможно, шестерня лежит в мастерской.', sources: [{ toolCallId: 'search-1', entity: 'item', entityId: 7, placeId: 2, match: 'possible' }] } } },
     { id: randomUUID(), sequence: 2, conversationId, turnId: randomUUID(), createdAt: '2026-01-01T00:00:00.000Z', part: { type: 'action', actionId: action.id, state: action } },
   ]
-  return { conversation: { id: conversationId, title: 'Проверка', createdAt: '', updatedAt: '', activeTurnId: null, pendingActionId: action.id }, events, earlierCursor: null, activeTurn: null, pendingAction: action, loading: false, loadingEarlier: false, sending: false, decidingActionId: null, error: null, optimisticMessage: null }
+  return { conversation: { id: conversationId, title: 'Проверка', createdAt: '', updatedAt: '', activeTurnId: null, pendingActionId: action.id }, events, earlierCursor: null, activeTurn: null, pendingAction: action, loading: false, loadingEarlier: false, sending: false, decidingActionId: null, error: null, optimisticMessage: null, selectingPhotoTurnId: null, acceptedPhotoMessageId: null }
 }
 
 describe('AssistantConversation', () => {
@@ -37,5 +37,48 @@ describe('AssistantConversation', () => {
     await wrapper.get('.assistant-action--pending button.assistant-button--primary').trigger('click')
     expect(wrapper.emitted('decide')).toEqual([[action.id, 'confirm']])
     expect(wrapper.find('.assistant-action--pending').exists()).toBe(true)
+  })
+
+  it('can send photos without text and rejects a fourth frame', async () => {
+    const data = state()
+    data.pendingAction = null
+    data.conversation = { ...data.conversation!, pendingActionId: null }
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: data } })
+    const input = wrapper.get('input[type="file"]')
+    const first = new File(['one'], 'one.jpg', { type: 'image/jpeg' })
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [first] })
+    await input.trigger('change')
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('sendPhotos')).toEqual([['', [first]]])
+
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [first, first, first, first] })
+    await input.trigger('change')
+    expect(wrapper.text()).toContain('Можно отправить не более трёх снимков.')
+  })
+
+  it('lets the user choose a recognized target from the source turn', async () => {
+    const data = state()
+    data.pendingAction = null
+    data.conversation = { ...data.conversation!, pendingActionId: null }
+    const turnId = randomUUID()
+    const candidateId = randomUUID()
+    data.events = [{ id: randomUUID(), sequence: 1, conversationId: data.conversation!.id, turnId, createdAt: '', part: {
+      type: 'photo_search', searchId: randomUUID(), photoIds: [], candidates: [{ id: candidateId, name: 'Приёмник P10F', details: null, photoIndexes: [0] }], state: 'choose', selectedId: null, query: null, question: null, answer: null, matches: [],
+    } }]
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: data } })
+    await wrapper.get('.assistant-photo-search__choices button').trigger('click')
+    expect(wrapper.emitted('selectPhotoCandidate')).toEqual([[turnId, candidateId]])
+  })
+
+  it('keeps the composer unchanged when camera capture is cancelled', async () => {
+    const data = state()
+    data.pendingAction = null
+    data.conversation = { ...data.conversation!, pendingActionId: null }
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: data, takePhoto: async () => null } })
+    const camera = wrapper.findAll('button').find((button) => button.text() === 'Камера')
+    expect(camera).toBeDefined()
+    await camera!.trigger('click')
+    expect(wrapper.find('.assistant-composer__photos img').exists()).toBe(false)
+    expect(wrapper.emitted('sendPhotos')).toBeUndefined()
   })
 })

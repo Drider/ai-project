@@ -19,16 +19,38 @@ export interface ContextHistory {
   completedTurns: AssistantEvent[][]
   currentUserText: string
   currentAction: ActionView | null
+  currentPhotoMessage?: Extract<AssistantEventPart, { type: 'photo_message' }> | null
+  currentPhotoSelection?: Extract<AssistantEventPart, { type: 'photo_selection' }> & { searchId: string } | null
+}
+export interface EnqueuePhotoMessageInput {
+  clientRequestId: string
+  text: string
+  searchId: string
+  photoIds: string[]
+  digest: string
+}
+export interface EnqueuePhotoSelectionInput {
+  clientRequestId: string
+  candidateId: string
+  query?: string
 }
 export type EnqueueResult =
-  | { kind: 'accepted' | 'replayed'; turn: TurnView }
+  | { kind: 'accepted'; turn: TurnView }
+  | { kind: 'replayed'; turn: TurnView }
   | { kind: 'blocked'; code: 'conversation_busy' | 'pending_confirmation' | 'idempotency_conflict' | 'request_limit' | 'queue_full'; action?: ActionView; resetAt?: string }
 export interface AssistantRepository {
   createConversation(): ConversationSummary
+  createConversationFromPhotoSearch(part: Extract<AssistantEventPart, { type: 'photo_search' }>): ConversationSummary
   listConversations(page?: { cursor?: string; limit?: number }): Page<ConversationSummary>
   getConversation(id: string, page?: { cursor?: string; limit?: number; afterSequence?: number }): ConversationPage | null
+  conversationExists(id: string): boolean
+  getConversationPhotoFileName(conversationId: string, photoId: string): string | null
+  deleteConversation(id: string): 'deleted' | 'not_found' | 'busy' | 'pending_confirmation'
   getContext(conversationId: string, turnId: string, maxTurns: number): ContextHistory
   enqueueMessage(id: string, input: SendMessageInput, beforeAccept?: () => { allowed: boolean; resetAt: string }): EnqueueResult
+  enqueuePhotoMessage(id: string, input: EnqueuePhotoMessageInput, beforeAccept?: () => { allowed: boolean; resetAt: string }): EnqueueResult
+  enqueuePhotoSelection(id: string, sourceTurnId: string, input: EnqueuePhotoSelectionInput, beforeAccept?: () => { allowed: boolean; resetAt: string }): EnqueueResult | { kind: 'invalid_selection' }
+  getPhotoSearchEvent(conversationId: string, turnId: string): Extract<AssistantEventPart, { type: 'photo_search' }> | null
   getTurn(id: string): TurnView | null
   expireQueuedTurns(): number
   claimTurn(): TurnView | null
@@ -204,6 +226,21 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         .run(id, 'Новый диалог', now, now)
       return toSummary(db.prepare(`${conversationsSelect} WHERE c.id=?`).get(id) as ConversationRow)
     },
+    createConversationFromPhotoSearch(part) {
+      const validated = assistantEventPart.parse(part)
+      if (validated.type !== 'photo_search') throw new Error('invalid_photo_search_event')
+      const id = randomUUID()
+      const now = clock.now()
+      const selected = validated.candidates.find((candidate) => candidate.id === validated.selectedId)
+      const titleText = selected?.name ?? validated.question ?? 'Поиск по фото'
+      const title = `Поиск по фото: ${Array.from(titleText).slice(0, 42).join('')}`
+      db.transaction(() => {
+        db.prepare('INSERT INTO assistant_conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
+          .run(id, title, now, now)
+        appendEvent(id, null, validated)
+      }).immediate()
+      return toSummary(db.prepare(`${conversationsSelect} WHERE c.id=?`).get(id) as ConversationRow)
+    },
     listConversations(page = {}) {
       const limit = pageSize(page.limit)
       const values: unknown[] = []
@@ -271,10 +308,10 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
       const current = db.prepare('SELECT conversation_id FROM assistant_turns WHERE id=?').get(turnId) as { conversation_id: string } | undefined
       if (!current || current.conversation_id !== conversationId) throw new Error('turn_not_found')
       const count = Number.isSafeInteger(maxTurns) ? Math.max(0, Math.min(100, maxTurns)) : 0
-      const turnRows = db.prepare(`SELECT t.id FROM assistant_turns t LEFT JOIN assistant_events e ON e.turn_id=t.id
+      const turnRows = db.prepare(`SELECT t.id, MAX(e.sequence) AS last_sequence FROM assistant_turns t LEFT JOIN assistant_events e ON e.turn_id=t.id
         WHERE t.conversation_id=? AND t.status='completed' AND t.id<>?
-        GROUP BY t.id ORDER BY MAX(e.sequence) DESC LIMIT ?`).all(conversationId, turnId, count) as { id: string }[]
-      const completedTurns = turnRows.reverse().map(({ id: completedTurnId }) => {
+        GROUP BY t.id ORDER BY MAX(e.sequence) DESC LIMIT ?`).all(conversationId, turnId, count) as { id: string; last_sequence: number }[]
+      const historyGroups = turnRows.map(({ id: completedTurnId, last_sequence }) => ({ lastSequence: last_sequence, events: (() => {
         const events = db.prepare('SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE turn_id=? ORDER BY sequence')
           .all(completedTurnId) as EventRow[]
         const parsed = eventParts(events)
@@ -284,17 +321,51 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
           if (part.type === 'tool_call' || part.type === 'tool_result') return calls.has(part.toolCallId) && results.has(part.toolCallId)
           return true
         })
-      })
+      })() }))
+      const detachedPhotoSearches = db.prepare("SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE conversation_id=? AND turn_id IS NULL AND type='photo_search' ORDER BY sequence DESC LIMIT ?")
+        .all(conversationId, count) as EventRow[]
+      historyGroups.push(...detachedPhotoSearches.map((row) => ({ lastSequence: row.sequence, events: eventParts([row]) })))
+      historyGroups.sort((a, b) => a.lastSequence - b.lastSequence)
+      const completedTurns = (count ? historyGroups.slice(-count) : []).map(({ events }) => events)
       const currentEvents = db.prepare('SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE turn_id=? ORDER BY sequence')
         .all(turnId) as EventRow[]
-      const currentUserText = eventParts(currentEvents).find(({ part }) => part.type === 'user_message')?.part
+      const currentParts = eventParts(currentEvents).map(({ part }) => part)
+      const currentUser = currentParts.find((part) => part.type === 'user_message' || part.type === 'photo_message')
+      const currentPhotoMessage = currentParts.find((part) => part.type === 'photo_message')
+      const currentPhotoSelection = currentParts.find((part) => part.type === 'photo_selection')
+      const currentTurn = db.prepare('SELECT input_json FROM assistant_turns WHERE id=?').get(turnId) as { input_json: string } | undefined
+      const currentInput = currentTurn ? parseJson<Record<string, unknown>>(currentTurn.input_json) : {}
       const action = db.prepare(`SELECT id, conversation_id, turn_id, spec_json, status, created_at, expires_at, preview_json, receipt_json, error_json
         FROM assistant_actions WHERE conversation_id=? ORDER BY created_at DESC, id DESC LIMIT 1`).get(conversationId) as ActionRow | undefined
       return {
         completedTurns,
-        currentUserText: currentUserText?.type === 'user_message' ? currentUserText.text : '',
+        currentUserText: currentUser && (currentUser.type === 'user_message' || currentUser.type === 'photo_message') ? currentUser.text : '',
         currentAction: action ? toAction(action) : null,
+        currentPhotoMessage: currentPhotoMessage?.type === 'photo_message' ? currentPhotoMessage : null,
+        currentPhotoSelection: currentPhotoSelection?.type === 'photo_selection' && typeof currentInput.searchId === 'string'
+          ? { ...currentPhotoSelection, searchId: currentInput.searchId }
+          : null,
       }
+    },
+    conversationExists(id) {
+      return Boolean(db.prepare('SELECT 1 FROM assistant_conversations WHERE id=?').get(id))
+    },
+    getConversationPhotoFileName(conversationId, photoId) {
+      const row = db.prepare('SELECT f.file_name FROM assistant_conversation_photos a JOIN photo_search_files f ON f.id=a.photo_id WHERE a.conversation_id=? AND a.photo_id=?')
+        .get(conversationId, photoId) as { file_name: string } | undefined
+      return row?.file_name ?? null
+    },
+    deleteConversation(id) {
+      return db.transaction((): 'deleted' | 'not_found' | 'busy' | 'pending_confirmation' => {
+        if (!db.prepare('SELECT 1 FROM assistant_conversations WHERE id=?').get(id)) return 'not_found'
+        if (db.prepare("SELECT 1 FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)) return 'busy'
+        const now = clock.now()
+        db.prepare("UPDATE assistant_actions SET status='expired', updated_at=? WHERE conversation_id=? AND status='pending' AND expires_at<=?").run(now, id, now)
+        if (db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' LIMIT 1").get(id)) return 'pending_confirmation'
+        db.prepare('DELETE FROM photo_searches WHERE continued_conversation_id=?').run(id)
+        db.prepare('DELETE FROM assistant_conversations WHERE id=?').run(id)
+        return 'deleted'
+      }).immediate()
     },
     enqueueMessage(id, input, beforeAccept) {
       const run = db.transaction((): EnqueueResult => {
@@ -329,6 +400,88 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         return { kind: 'accepted', turn: toTurn(getTurnRow(turnId)!) }
       }).immediate()
       return run
+    },
+    enqueuePhotoMessage(id, input, beforeAccept) {
+      const requestHash = createHash('sha256').update(stableJson({ kind: 'photo_message', text: input.text, digest: input.digest })).digest('hex')
+      const run = db.transaction((): EnqueueResult => {
+        const conversation = db.prepare('SELECT id, title FROM assistant_conversations WHERE id=?').get(id) as { id: string; title: string } | undefined
+        if (!conversation) throw new Error('conversation_not_found')
+        const search = db.prepare('SELECT digest, continued_conversation_id AS conversationId FROM photo_searches WHERE id=?')
+          .get(input.searchId) as { digest: string; conversationId: string | null } | undefined
+        if (!search || search.conversationId !== id || search.digest !== input.digest || input.photoIds.length < 1 || input.photoIds.length > 3 || new Set(input.photoIds).size !== input.photoIds.length) throw new Error('photo_message_attachment_mismatch')
+        const placeholders = input.photoIds.map(() => '?').join(',')
+        const attached = db.prepare(`SELECT photo_id FROM assistant_conversation_photos WHERE conversation_id=? AND photo_id IN (${placeholders})`)
+          .all(id, ...input.photoIds) as { photo_id: string }[]
+        if (attached.length !== input.photoIds.length) throw new Error('photo_message_attachment_mismatch')
+        const existing = db.prepare('SELECT id, conversation_id, status, activity, error_json, request_hash FROM assistant_turns WHERE conversation_id=? AND client_request_id=?')
+          .get(id, input.clientRequestId) as (TurnRow & { request_hash: string }) | undefined
+        if (existing) return existing.request_hash === requestHash
+          ? { kind: 'replayed', turn: toTurn(existing) }
+          : { kind: 'blocked', code: 'idempotency_conflict' }
+        const pending = getPendingAction(id)
+        if (pending && pending.expires_at <= clock.now()) expirePendingAction(pending)
+        else if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
+        if (db.prepare("SELECT id FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)) return { kind: 'blocked', code: 'conversation_busy' }
+        const queued = (db.prepare("SELECT COUNT(*) AS count FROM assistant_turns WHERE status='queued'").get() as { count: number }).count
+        if (queued >= MAX_QUEUED_TURNS) return { kind: 'blocked', code: 'queue_full' }
+        const admission = beforeAccept?.()
+        if (admission && !admission.allowed) return { kind: 'blocked', code: 'request_limit', resetAt: admission.resetAt }
+
+        const turnId = randomUUID()
+        const now = clock.now()
+        const normalizedText = input.text.trim()
+        const titleText = normalizedText || 'Поиск по фото'
+        db.prepare(`INSERT INTO assistant_turns (id, conversation_id, client_request_id, request_hash, input_json, status, activity, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?, ?)`).run(turnId, id, input.clientRequestId, requestHash,
+          stableJson({ kind: 'photo_message', searchId: input.searchId, photoIds: input.photoIds, text: normalizedText }), now, now)
+        appendEvent(id, turnId, { type: 'photo_message', searchId: input.searchId, photoIds: input.photoIds, text: normalizedText, clientRequestId: input.clientRequestId })
+        const title = conversation.title === 'Новый диалог' ? Array.from(titleText).slice(0, 60).join('') : conversation.title
+        db.prepare('UPDATE assistant_conversations SET title=?, updated_at=? WHERE id=?').run(title, now, id)
+        return { kind: 'accepted', turn: toTurn(getTurnRow(turnId)!) }
+      }).immediate()
+      return run
+    },
+    enqueuePhotoSelection(id, sourceTurnId, input, beforeAccept) {
+      const run = db.transaction((): EnqueueResult | { kind: 'invalid_selection' } => {
+        const conversation = db.prepare('SELECT id FROM assistant_conversations WHERE id=?').get(id) as { id: string } | undefined
+        if (!conversation) throw new Error('conversation_not_found')
+        const source = db.prepare('SELECT conversation_id FROM assistant_turns WHERE id=?').get(sourceTurnId) as { conversation_id: string } | undefined
+        if (!source || source.conversation_id !== id) return { kind: 'invalid_selection' }
+        const sourceEventRow = db.prepare("SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE turn_id=? AND type='photo_search' ORDER BY sequence DESC LIMIT 1")
+          .get(sourceTurnId) as EventRow | undefined
+        const sourcePart = sourceEventRow ? eventParts([sourceEventRow])[0]?.part : null
+        if (sourcePart?.type !== 'photo_search' || !sourcePart.searchId || sourcePart.state !== 'choose' || !sourcePart.candidates.some(({ id: candidateId }) => candidateId === input.candidateId)) return { kind: 'invalid_selection' }
+        const requestHash = createHash('sha256').update(stableJson({ kind: 'photo_selection', sourceTurnId, candidateId: input.candidateId, query: input.query ?? null })).digest('hex')
+        const existing = db.prepare('SELECT id, conversation_id, status, activity, error_json, request_hash FROM assistant_turns WHERE conversation_id=? AND client_request_id=?')
+          .get(id, input.clientRequestId) as (TurnRow & { request_hash: string }) | undefined
+        if (existing) return existing.request_hash === requestHash
+          ? { kind: 'replayed', turn: toTurn(existing) }
+          : { kind: 'blocked', code: 'idempotency_conflict' }
+        const pending = getPendingAction(id)
+        if (pending && pending.expires_at <= clock.now()) expirePendingAction(pending)
+        else if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
+        if (db.prepare("SELECT id FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)) return { kind: 'blocked', code: 'conversation_busy' }
+        const queued = (db.prepare("SELECT COUNT(*) AS count FROM assistant_turns WHERE status='queued'").get() as { count: number }).count
+        if (queued >= MAX_QUEUED_TURNS) return { kind: 'blocked', code: 'queue_full' }
+        const admission = beforeAccept?.()
+        if (admission && !admission.allowed) return { kind: 'blocked', code: 'request_limit', resetAt: admission.resetAt }
+        const turnId = randomUUID()
+        const now = clock.now()
+        const query = input.query?.trim() || null
+        db.prepare(`INSERT INTO assistant_turns (id, conversation_id, client_request_id, request_hash, input_json, status, activity, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?, ?)`).run(turnId, id, input.clientRequestId, requestHash,
+          stableJson({ kind: 'photo_selection', searchId: sourcePart.searchId, sourceTurnId, candidateId: input.candidateId, query }), now, now)
+        appendEvent(id, turnId, { type: 'photo_selection', sourceTurnId, candidateId: input.candidateId, query, clientRequestId: input.clientRequestId })
+        db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(now, id)
+        return { kind: 'accepted', turn: toTurn(getTurnRow(turnId)!) }
+      }).immediate()
+      return run
+    },
+    getPhotoSearchEvent(conversationId, turnId) {
+      const row = db.prepare("SELECT id, conversation_id, turn_id, sequence, payload_json, created_at FROM assistant_events WHERE conversation_id=? AND turn_id=? AND type='photo_search' ORDER BY sequence DESC LIMIT 1")
+        .get(conversationId, turnId) as EventRow | undefined
+      const part = row ? eventParts([row])[0]?.part : null
+      return part?.type === 'photo_search' ? part : null
     },
     getTurn(id) {
       const row = getTurnRow(id)

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -51,7 +51,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-function setup(description: unknown, foundItem = 'Аккумулятор GP') {
+function setup(description: unknown, foundItem = 'Аккумулятор GP', assistant?: MockLanguageModelV4) {
   const store = createStore(db)
   const place = store.createPlace({ name: 'Батарейки и RC', location: 'Шкаф', hint: null })
   const [inventoryItem] = store.addItems(place.id, [{ name: foundItem, details: null }])!
@@ -59,7 +59,7 @@ function setup(description: unknown, foundItem = 'Аккумулятор GP') {
   const text = modelReturning({ matches: [{ placeId: place.id, itemIds: [inventoryItem!.id], confidence: 'exact' }] })
   const photoSearch = { repository: createPhotoSearchRepository(db), photos: createPhotoStorage(join(dir, 'temporary')), now: () => now }
   const opts = {
-    store, models: { vision, text }, token, corsOrigins: [], gitSha: 'test', photoWarningBytes: 1000,
+    store, models: { vision, text, ...(assistant ? { assistant } : {}) }, token, corsOrigins: [], gitSha: 'test', photoWarningBytes: 1000,
     photos: createPhotoStorage(join(dir, 'inventory')), admission: createAiAdmission(db, { userRequestLimit: 2 }), photoSearch,
   }
   const app = createApp(opts)
@@ -103,6 +103,21 @@ describe('photo search routes', () => {
     expect(new Uint8Array(await photo.arrayBuffer())).toEqual(jpeg)
     expect((await app.request(`/api/photo-searches/${result.id}/photos/${second.photoIds[0]}`, { headers: auth })).status).toBe(404)
     expect((await app.request(`/api/photo-searches/${result.id}/photos/${result.photoIds[0]}`)).status).toBe(401)
+  })
+
+  it('возвращает карточки при сбое ответа и позволяет повторить только ответ', async () => {
+    const assistant = new MockLanguageModelV4({ doGenerate: vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      content: [{ type: 'text', text: 'Он на верхней полке.' }], finishReason: { unified: 'stop', raw: undefined },
+      usage: { inputTokens: { total: 10, noCache: 10 }, outputTokens: { total: 10, text: 10 } }, warnings: [],
+    }) })
+    const { upload, select, vision, text, inventoryItem } = setup({ candidates: [gp], primaryIndex: 0 }, 'Аккумулятор GP', assistant)
+    const result = await view(await upload('retry-answer', auth, jpeg, 1, 'Где такой аккумулятор?'))
+    expect(result).toMatchObject({ answer: null, answerNeedsRefresh: true, matches: [{ items: [{ id: inventoryItem.id }] }] })
+    const retried = await view(await select(result.id, result.selectedId!, result.query!))
+    expect(retried.answer).toBe('Он на верхней полке.')
+    expect(vision.doGenerateCalls).toHaveLength(1)
+    expect(text.doGenerateCalls).toHaveLength(1)
+    expect(assistant.doGenerateCalls).toHaveLength(2)
   })
 
   it('откладывает поиск до выбора приёмника и принимает исправленную фразу без нового Vision', async () => {
