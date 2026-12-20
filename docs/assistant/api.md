@@ -107,10 +107,11 @@ flowchart LR
 | `assistant_conversations`, `assistant_turns`, `assistant_events` | Диалоги, обработка сообщений и упорядоченная история. |
 | `assistant_actions` | Предложения, версии зависимостей, срок, итог операции и ошибка. |
 | `assistant_conversation_photos` | Привязка файлов продолженного поиска и сообщений с фото к диалогу. |
+| `photo_searches`, `photo_search_files`, `photo_search_attachments` | Быстрые поиски, метаданные временных файлов и их владельцы. Продолжённый поиск остаётся связан с диалогом через `continued_conversation_id`. |
 | `rag_documents`, `rag_documents_fts` | Тексты документов и полнотекстовый индекс; FTS5 необязателен. |
 | `rag_generations`, `rag_embeddings`, `rag_jobs` | Поколения моделей, векторы и очередь их расчёта. |
 
-Миграция до `user_version = 2` выполняется автоматически при открытии базы и добавляет схему помощника и ревизии инвентаря. Перед обновлением сохраните базу и фото по [runbook](runbook.md); включение флага не является условием миграции.
+При запуске миграции выполняются автоматически. Для текущей фото-функциональности схема доходит до `user_version = 6`; миграция `006-conversation-photos.ts` добавляет владельца снимков-диалога и связь продолжённого поиска. Следующая миграция этапа 5 будет `007-item-photos.ts`. Перед обновлением сохраните базу и фото по [runbook](runbook.md); включение флага помощника не является условием миграции.
 
 ## Карта исходного кода
 
@@ -120,6 +121,7 @@ flowchart LR
 | `apps/api/src/routes/assistant.ts` | HTTP-маршруты, вложения и проверка запросов. |
 | `apps/api/src/assistant/repository.ts` | История, очередь ходов, вложения, удаление, идемпотентность и восстановление. |
 | `apps/api/src/assistant/runner.ts`, `context.ts` | Цикл модели, ограничения, контекст и проверка ссылок. |
+| `apps/api/src/photo-search/{repository,service,cleanup}.ts`, `routes/photo-search.ts` | Быстрый фото-поиск, выбор кандидата, перенос в чат и жизненный цикл файлов. |
 | `apps/api/src/assistant/tools.ts`, `actions.ts` | Реестр инструментов и протокол подтверждения. |
 | `apps/api/src/inventory/service.ts`, `queries.ts` | Транзакционные изменения и чтение инвентаря. |
 | `apps/api/src/rag/documents.ts`, `index-store.ts`, `indexer.ts`, `search.ts` | Документы, очередь, вызовы embeddings и гибридный поиск. |
@@ -128,5 +130,6 @@ flowchart LR
 | `packages/api-client/src/assistant-session.ts` | Общее состояние клиента, опрос, повтор сообщений и решений. |
 | `apps/web/app/pages/assistant/`, `apps/mobile/app/pages/assistant/` | Список диалогов и экран разговора. |
 | `apps/web/app/components/Assistant*.vue`, `apps/mobile/app/components/Assistant*.vue` | Сообщения, источники и карточки подтверждения. |
+| `apps/web/app/components/PhotoSearch.vue`, `apps/mobile/app/components/PhotoSearch.vue` | Фото-поиск с главной и действие «Продолжить в чате». |
 
 Тексты инвентаря считаются недоверенными данными в системной инструкции. Сервер отдельно ограничивает имена инструментов и схемы аргументов, проверяет существование записей и версии при подтверждении. Правила модели дополняют эти проверки, но не заменяют их.
