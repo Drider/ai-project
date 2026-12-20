@@ -55,7 +55,7 @@ it('после выгрузки приложения возвращает сни
   void takeQuickSearchPhoto()
 
   const event = restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' })
-  await expect(restorePhoto(event)).resolves.toEqual({ kind: 'quick-search', photo: expect.any(Blob) })
+  await expect(restorePhoto(event)).resolves.toMatchObject({ kind: 'quick-search', photo: expect.any(Blob), photoCount: 1 })
   await expect(restorePhoto(event)).resolves.toBeNull()
 })
 
@@ -63,8 +63,17 @@ it('восстанавливает снимок камеры в слоте бы�
   localStorage.clear()
   const { takeQuickSearchPhoto } = await import('./camera')
   vi.mocked(Camera.getPhoto).mockImplementationOnce(() => new Promise(() => {}))
-  void takeQuickSearchPhoto(2)
+  void takeQuickSearchPhoto(2, 3)
 
   await expect(restorePhoto(restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' })))
     .resolves.toMatchObject({ kind: 'quick-search', photoIndex: 2, photo: expect.any(Blob) })
+})
+
+it('сохраняет индекс и число кадров для свежего компонента после перезапуска', async () => {
+  localStorage.clear()
+  const { takeQuickSearchPhoto } = await import('./camera')
+  vi.mocked(Camera.getPhoto).mockImplementationOnce(() => new Promise(() => {}))
+  void takeQuickSearchPhoto(1, 3)
+  await expect(restorePhoto(restoredEvent('Camera', true, { base64String: 'AQIDBA==', format: 'jpeg' })))
+    .resolves.toMatchObject({ kind: 'quick-search', photoIndex: 1, photoCount: 3 })
 })

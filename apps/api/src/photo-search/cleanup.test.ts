@@ -20,7 +20,7 @@ it('после перезапуска удаляет просроченные и
     const expired = await repository.savePhoto('expired', photos, bytes, 'image/jpeg')
     repository.describe('expired', { candidates: [], primaryId: null })
     repository.select('expired', { candidateId: 'candidate', query: 'P10F', matches: [] })
-    repository.answer('expired', 'На верхней полке.')
+    repository.answer('expired', { text: 'На верхней полке.', contextFingerprint: 'fingerprint' })
     const active = await repository.savePhoto('active', photos, bytes, 'image/jpeg')
     const orphan = await photos.save(bytes, 'image/jpeg')
     db.close()

@@ -13,10 +13,11 @@ export interface StoredSelection {
   query: string
   matches: AskModelOutput['matches']
 }
+export interface StoredAnswer { text: string; contextFingerprint: string }
 
 type SearchIdentity = { id: string; clientRequestId: string; digest: string; expiresAt: number }
 type SearchRow = SearchIdentity & { description: string | null; selection: string | null; question: string | null; answer: string | null }
-export type StoredPhotoSearch = SearchIdentity & { description: StoredDescription | null; selection: StoredSelection | null; question: string | null; answer: string | null }
+export type StoredPhotoSearch = SearchIdentity & { description: StoredDescription | null; selection: StoredSelection | null; question: string | null; answer: StoredAnswer | null }
 type StoredPhoto = { id: string; fileName: string }
 const TOMBSTONE_MS = 24 * 60 * 60_000
 
@@ -40,8 +41,8 @@ export function createPhotoSearchRepository(db: Database.Database) {
     JOIN photo_search_files f ON f.id = a.photo_id WHERE a.search_id = ? ORDER BY a.position
   `)
   const updateDescription = db.prepare<[string, string]>('UPDATE photo_searches SET description = ? WHERE id = ?')
-  const updateSelection = db.prepare<[string, string]>('UPDATE photo_searches SET selection = ? WHERE id = ?')
-  const updateAnswer = db.prepare<[string, string]>('UPDATE photo_searches SET answer = ? WHERE id = ?')
+  const updateSelection = db.prepare<[string, string]>('UPDATE photo_searches SET selection = ?, answer = NULL WHERE id = ?')
+  const updateAnswer = db.prepare<[string | null, string]>('UPDATE photo_searches SET answer = ? WHERE id = ?')
   const removeExpiredLinks = db.prepare<[number]>('DELETE FROM photo_search_attachments WHERE search_id IN (SELECT id FROM photo_searches WHERE expires_at <= ?)')
   const clearExpiredResults = db.prepare<[number]>('UPDATE photo_searches SET description = NULL, selection = NULL, question = NULL, answer = NULL WHERE expires_at <= ? AND (description IS NOT NULL OR selection IS NOT NULL OR question IS NOT NULL OR answer IS NOT NULL)')
   const removeTombstones = db.prepare<[number]>('DELETE FROM photo_searches WHERE expires_at <= ?')
@@ -53,10 +54,16 @@ export function createPhotoSearchRepository(db: Database.Database) {
 
   function decode(row: SearchRow | undefined): StoredPhotoSearch | undefined {
     if (!row) return undefined
+    let answer: StoredAnswer | null = null
+    if (row.answer !== null) {
+      try { answer = JSON.parse(row.answer) as StoredAnswer }
+      catch { answer = { text: row.answer, contextFingerprint: '' } }
+    }
     return {
       ...row,
       description: row.description === null ? null : JSON.parse(row.description) as StoredDescription,
       selection: row.selection === null ? null : JSON.parse(row.selection) as StoredSelection,
+      answer,
     }
   }
 
@@ -94,7 +101,7 @@ export function createPhotoSearchRepository(db: Database.Database) {
     },
     describe: (id: string, value: StoredDescription) => updateDescription.run(JSON.stringify(value), id),
     select: (id: string, value: StoredSelection) => updateSelection.run(JSON.stringify(value), id),
-    answer: (id: string, value: string) => updateAnswer.run(value, id),
+    answer: (id: string, value: StoredAnswer | null) => updateAnswer.run(value ? JSON.stringify(value) : null, id),
     expire: db.transaction((now: number) => {
       removeExpiredLinks.run(now)
       clearExpiredResults.run(now)

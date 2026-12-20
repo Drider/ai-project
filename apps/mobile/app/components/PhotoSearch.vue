@@ -2,17 +2,17 @@
 import { ApiRequestError } from '@gde/api-client'
 import type { PhotoSearchView } from '@gde/contracts'
 
-const props = defineProps<{ takePhoto?: (photoIndex?: number) => Promise<Blob | null>; restoredPhoto?: Blob | null; restoredPhotoIndex?: number }>()
+const props = defineProps<{ takePhoto?: (photoIndex?: number, photoCount?: number) => Promise<Blob | null>; restoredPhoto?: Blob | null; restoredPhotoIndex?: number; restoredPhotoCount?: number }>()
 const emit = defineEmits<{ restored: [] }>()
 const { $api } = useNuxtApp()
 const headingId = useId()
 const cameraInput = ref<HTMLInputElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const photo = shallowRef<Blob | null>(null)
-const pendingPhotos = shallowRef<Blob[]>([])
+const pendingPhotos = shallowRef<(Blob | null)[]>([])
 const question = ref('')
 const preview = ref('')
-const photoPreviews = ref<string[]>([])
+const photoPreviews = ref<(string | null)[]>([])
 const result = ref<PhotoSearchView | null>(null)
 const candidateId = ref('')
 const query = ref('')
@@ -33,7 +33,7 @@ const showMatches = computed(() => result.value?.state === 'results'
 
 function previewPhoto(blob?: Blob) {
   if (preview.value) URL.revokeObjectURL(preview.value)
-  photoPreviews.value.forEach((url) => URL.revokeObjectURL(url))
+  photoPreviews.value.forEach((url) => { if (url) URL.revokeObjectURL(url) })
   photoPreviews.value = blob ? [URL.createObjectURL(blob)] : []
   preview.value = photoPreviews.value.at(-1) ?? ''
 }
@@ -58,24 +58,35 @@ function expire() {
   errorMessage.value = 'Срок поиска истёк. Загрузите снимок ещё раз.'
 }
 
-function usePhoto(blob: Blob, replaceIndex?: number) {
+function usePhoto(blob: Blob, replaceIndex?: number, frameCount?: number) {
   if (requestId && !result.value) requestId = ''
   if (!pendingPhotos.value.length) reset()
   if (blob.size > 10 * 1024 * 1024) {
     errorMessage.value = 'Выберите снимок размером до 10 МиБ.'
     return
   }
+  if (!pendingPhotos.value.length && frameCount && replaceIndex !== undefined) {
+    const count = Math.max(1, Math.min(3, frameCount))
+    pendingPhotos.value = Array.from({ length: count }, () => null)
+    photoPreviews.value = Array.from({ length: count }, () => null)
+  }
   if (replaceIndex !== undefined && replaceIndex < pendingPhotos.value.length) {
     const oldUrl = photoPreviews.value[replaceIndex]
     if (oldUrl) URL.revokeObjectURL(oldUrl)
     pendingPhotos.value = pendingPhotos.value.map((current, index) => index === replaceIndex ? blob : current)
     photoPreviews.value = photoPreviews.value.map((current, index) => index === replaceIndex ? URL.createObjectURL(blob) : current)
-  } else if (pendingPhotos.value.length >= 3) {
-    errorMessage.value = 'Можно добавить не более трёх снимков.'
-    return
   } else {
-    pendingPhotos.value = [...pendingPhotos.value, blob]
-    photoPreviews.value = [...photoPreviews.value, URL.createObjectURL(blob)]
+    const missingIndex = pendingPhotos.value.findIndex((entry) => entry === null)
+    if (missingIndex >= 0) {
+      pendingPhotos.value = pendingPhotos.value.map((current, index) => index === missingIndex ? blob : current)
+      photoPreviews.value = photoPreviews.value.map((current, index) => index === missingIndex ? URL.createObjectURL(blob) : current)
+    } else if (pendingPhotos.value.length >= 3) {
+      errorMessage.value = 'Можно добавить не более трёх снимков.'
+      return
+    } else {
+      pendingPhotos.value = [...pendingPhotos.value, blob]
+      photoPreviews.value = [...photoPreviews.value, URL.createObjectURL(blob)]
+    }
   }
   photo.value = blob
   preview.value = photoPreviews.value.at(-1) ?? ''
@@ -86,7 +97,7 @@ function removePhoto(index: number) {
   const [url] = photoPreviews.value.splice(index, 1)
   if (url) URL.revokeObjectURL(url)
   pendingPhotos.value = pendingPhotos.value.filter((_, position) => position !== index)
-  photo.value = pendingPhotos.value.at(-1) ?? null
+  photo.value = [...pendingPhotos.value].reverse().find((entry): entry is Blob => !!entry) ?? null
   preview.value = photoPreviews.value.at(-1) ?? ''
 }
 
@@ -149,8 +160,10 @@ async function openCamera(photoIndex?: number) {
   cameraBusy.value = true
   errorMessage.value = ''
   try {
-    const blob = await takePhoto(photoIndex)
-    if (!disposed && blob) usePhoto(blob, photoIndex)
+    const targetIndex = photoIndex ?? pendingPhotos.value.length
+    const targetCount = photoIndex === undefined ? targetIndex + 1 : pendingPhotos.value.length
+    const blob = await takePhoto(targetIndex, targetCount)
+    if (!disposed && blob) usePhoto(blob, targetIndex, targetCount)
   } catch {
     if (!disposed) errorMessage.value = 'Не удалось открыть камеру. Проверьте разрешение или выберите файл.'
   } finally {
@@ -159,11 +172,11 @@ async function openCamera(photoIndex?: number) {
 }
 
 function start() {
-  const blob = photo.value
-  if (!blob) return
+  const photos = pendingPhotos.value
+  if (!photo.value || photos.some((entry) => !entry)) return
   requestId ||= crypto.randomUUID()
   void perform('Распознаю и ищу…', async (current) => {
-    const view = await $api.startPhotoSearch(requestId, pendingPhotos.value, question.value)
+    const view = await $api.startPhotoSearch(requestId, photos.filter((entry): entry is Blob => !!entry), question.value)
     if (current()) showResult(view)
   }, 'Не удалось выполнить поиск по фото. Попробуйте ещё раз.')
 }
@@ -185,7 +198,7 @@ function restore() {
     if (!current()) return
     const blobs = await Promise.all(view.photoIds.map((photoId) => $api.loadPhotoSearchPhoto(view.id, photoId)))
     if (!current()) return
-    previewPhoto(blobs[0])
+    photoPreviews.value.forEach((url) => { if (url) URL.revokeObjectURL(url) })
     photoPreviews.value = blobs.map((blob) => URL.createObjectURL(blob))
     preview.value = photoPreviews.value.at(-1) ?? ''
     showResult(view)
@@ -194,7 +207,7 @@ function restore() {
 
 watch(() => props.restoredPhoto, (blob) => {
   if (!blob) return
-  usePhoto(blob, props.restoredPhotoIndex)
+  usePhoto(blob, props.restoredPhotoIndex, props.restoredPhotoCount)
   emit('restored')
 }, { immediate: true })
 
@@ -221,23 +234,26 @@ onBeforeUnmount(() => {
     <input ref="cameraInput" type="file" accept="image/*" capture="environment" hidden @change="useFile" @cancel="replacePhotoIndex = undefined">
     <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden @change="useFile">
 
-    <div v-if="preview" class="flex items-start gap-3">
+    <div v-if="photoPreviews.length" class="flex items-start gap-3">
       <div class="flex flex-wrap gap-2">
-        <div v-for="(url, index) in photoPreviews" :key="url" class="grid gap-1">
-          <img :src="url" :alt="`Снимок ${index + 1} для поиска`" class="size-28 rounded-lg object-cover">
-          <UButton v-if="!result" type="button" variant="outline" size="xs" :disabled="busy" @click="openCamera(index)">Переснять {{ index + 1 }}</UButton>
+        <div v-for="(url, index) in photoPreviews" :key="index" class="grid gap-1">
+          <img v-if="url" :src="url" :alt="`Снимок ${index + 1} для поиска`" class="size-28 rounded-lg object-cover">
+          <div v-else class="grid size-28 place-items-center rounded-lg border border-dashed text-xs text-muted">Снимок {{ index + 1 }} потерян</div>
+          <UButton v-if="!result && url" type="button" variant="outline" size="xs" :disabled="busy" @click="openCamera(index)">Переснять {{ index + 1 }}</UButton>
+          <UButton v-else-if="!result" type="button" variant="outline" size="xs" :disabled="busy" @click="openCamera(index)">Добавить {{ index + 1 }}</UButton>
           <UButton v-if="!result" type="button" variant="ghost" size="xs" :disabled="busy" @click="removePhoto(index)">Убрать {{ index + 1 }}</UButton>
         </div>
       </div>
       <UButton v-if="!result" type="button" variant="ghost" :disabled="busy" @click="reset">Убрать снимок</UButton>
     </div>
-    <p v-if="pendingPhotos.length" class="text-sm text-muted">{{ pendingPhotos.length }} из 3 снимков</p>
+    <p v-if="pendingPhotos.length" class="text-sm text-muted">{{ pendingPhotos.filter(Boolean).length }} из {{ pendingPhotos.length }} кадров заполнено</p>
+    <p v-if="pendingPhotos.some((entry) => !entry)" role="status" class="text-sm text-muted">После перезапуска приложения несохранённые снимки были очищены из памяти. Добавьте потерянные кадры заново.</p>
     <label v-if="pendingPhotos.length" class="grid gap-1 text-sm font-medium">
       Вопрос (необязательно)
       <input v-model="question" type="text" maxlength="500" class="rounded-lg border border-default bg-default p-2">
     </label>
     <form v-if="photo" @submit.prevent="start">
-      <UButton type="submit" :disabled="busy">{{ errorMessage ? 'Повторить поиск' : 'Найти' }}</UButton>
+      <UButton type="submit" :disabled="busy || pendingPhotos.some((entry) => !entry)">{{ errorMessage ? 'Повторить поиск' : 'Найти' }}</UButton>
     </form>
     <p v-if="busy" role="status" class="text-sm text-muted">{{ cameraBusy ? 'Открываю камеру…' : status }}</p>
     <p v-if="errorMessage" role="alert" class="text-sm text-error">{{ errorMessage }}</p>

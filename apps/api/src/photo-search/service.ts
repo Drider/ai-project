@@ -9,7 +9,7 @@ import { resolveInventoryMatches, type createInventoryLookup } from '../llm/sear
 import type { ImageType, PhotoStorage } from '../photos.ts'
 import type { Store } from '../store.ts'
 import { recordAiRequest, withTelemetryTrace } from '../telemetry/metrics.ts'
-import type { PhotoSearchRepository, StoredDescription, StoredPhotoSearch, StoredSelection } from './repository.ts'
+import type { PhotoSearchRepository, StoredAnswer, StoredDescription, StoredPhotoSearch, StoredSelection } from './repository.ts'
 
 const PHOTO_SEARCH_TTL_MS = 30 * 60_000
 const PHOTO_SEARCH_DEADLINE_MS = 120_000
@@ -66,6 +66,8 @@ export function createPhotoSearchService({ repository, photos, store, models, se
   function view({ id, expiresAt, description, selection, question, answer }: StoredPhotoSearch): PhotoSearchView {
     if (!description) throw new LlmError('busy', undefined)
     const matches = selection ? resolveInventoryMatches(store, selection.matches).filter((match) => match.items.length > 0) : []
+    const candidate = selection ? description.candidates.find((entry) => entry.id === selection.candidateId) : undefined
+    const answerIsCurrent = !!answer && !!candidate && answer.contextFingerprint === answerFingerprint(question, candidate, selection!.query, matches)
     return {
       id,
       expiresAt: new Date(expiresAt).toISOString(),
@@ -74,11 +76,21 @@ export function createPhotoSearchService({ repository, photos, store, models, se
       selectedId: selection?.candidateId ?? null,
       query: selection?.query ?? null,
       question,
-      answer,
-      answerSources: answer ? matches : [],
+      answer: answerIsCurrent ? answer.text : null,
+      answerSources: answerIsCurrent ? matches : [],
       state: selection ? 'results' : description.candidates.length > 0 ? 'choose' : 'unreadable',
       matches,
     }
+  }
+
+  function answerFingerprint(question: string | null, candidate: PhotoCandidate, query: string, matches: ReturnType<typeof resolveInventoryMatches>) {
+    return createHash('sha256').update(JSON.stringify({ question, candidate: { id: candidate.id, name: candidate.name, details: candidate.details }, query, inventory: store.inventory(), matches })).digest('hex')
+  }
+
+  function answerIsCurrent(search: StoredPhotoSearch, candidate: PhotoCandidate) {
+    if (!search.answer || !search.question || !search.selection) return false
+    const matches = resolveInventoryMatches(store, search.selection.matches).filter((match) => match.items.length > 0)
+    return search.answer.contextFingerprint === answerFingerprint(search.question, candidate, search.selection.query, matches)
   }
 
   function run(search: StoredPhotoSearch, key: string, work: (signal: AbortSignal) => Promise<PhotoSearchView>, requestSignal?: AbortSignal) {
@@ -119,9 +131,10 @@ export function createPhotoSearchService({ repository, photos, store, models, se
 
   async function generateAnswer(search: StoredPhotoSearch, candidate: PhotoCandidate, signal: AbortSignal) {
     const result = view(search)
-    if (!search.question || search.answer !== null) return result
-    const answer = await answerPhotoQuestion(models.assistant ?? models.text, search.question, candidate, result.matches, signal)
+    if (!search.question || answerIsCurrent(search, candidate)) return result
+    const text = await answerPhotoQuestion(models.assistant ?? models.text, search.question, candidate, result.matches, signal)
     get(search.id)
+    const answer: StoredAnswer = { text, contextFingerprint: answerFingerprint(search.question, candidate, search.selection!.query, result.matches) }
     repository.answer(search.id, answer)
     return view({ ...search, answer })
   }
@@ -149,7 +162,13 @@ export function createPhotoSearchService({ repository, photos, store, models, se
           id: randomUUID(), clientRequestId, digest, question, expiresAt: now() + PHOTO_SEARCH_TTL_MS,
         }, admit)
         if (known) outcome = 'replayed'
-        if (search.selection) return view(search)
+        if (search.selection) {
+          const candidate = search.description?.candidates.find((entry) => entry.id === search.selection?.candidateId)
+          if (question && candidate && !answerIsCurrent(search, candidate)) {
+            return await run(search, `answer:${candidate.id}`, (signal) => search.answer ? find(search, candidate, search.selection!.query, signal) : generateAnswer(search, candidate, signal), requestSignal)
+          }
+          return view(search)
+        }
         return await run(search, 'create', async (signal) => {
           if (!search.description) {
             const stored = repository.photos(search.id)
@@ -180,7 +199,10 @@ export function createPhotoSearchService({ repository, photos, store, models, se
       if (!candidate) throw new PhotoSearchError('invalid_request', 'Выберите предмет из этого поиска.')
       const query = input.query ?? suggestedQuery(candidate)
       if (!pending.has(id) && search.selection?.candidateId === candidate.id && search.selection.query === query) {
-        return search.question && search.answer === null ? run(search, `answer:${candidate.id}`, (signal) => generateAnswer(search, candidate, signal)) : view(search)
+        if (search.question && !answerIsCurrent(search, candidate)) {
+          return run(search, `answer:${candidate.id}`, (signal) => search.answer ? find(search, candidate, query, signal) : generateAnswer(search, candidate, signal))
+        }
+        return view(search)
       }
       return run(search, JSON.stringify([candidate.id, query]), (signal) => find(search, candidate, query, signal))
     },
