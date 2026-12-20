@@ -151,17 +151,32 @@ async function perform(message: string, action: (current: () => boolean) => Prom
 
 async function openCamera(photoIndex?: number) {
   if (busy.value) return
+  let targetIndex = photoIndex
+  let targetCount: number
+  if (targetIndex === undefined) {
+    const firstMissing = pendingPhotos.value.findIndex((entry) => entry === null)
+    if (firstMissing >= 0) {
+      targetIndex = firstMissing
+      targetCount = pendingPhotos.value.length
+    } else if (pendingPhotos.value.length >= 3) {
+      errorMessage.value = 'Можно добавить не более трёх снимков.'
+      return
+    } else {
+      targetIndex = pendingPhotos.value.length
+      targetCount = targetIndex + 1
+    }
+  } else {
+    targetCount = pendingPhotos.value.length || 1
+  }
   const takePhoto = props.takePhoto
   if (!takePhoto) {
-    replacePhotoIndex = photoIndex
+    replacePhotoIndex = targetIndex
     cameraInput.value?.click()
     return
   }
   cameraBusy.value = true
   errorMessage.value = ''
   try {
-    const targetIndex = photoIndex ?? pendingPhotos.value.length
-    const targetCount = photoIndex === undefined ? targetIndex + 1 : pendingPhotos.value.length
     const blob = await takePhoto(targetIndex, targetCount)
     if (!disposed && blob) usePhoto(blob, targetIndex, targetCount)
   } catch {

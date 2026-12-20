@@ -104,6 +104,18 @@ describe('PhotoSearch', () => {
     wrapper.unmount()
   })
 
+  it('верхняя камера заполняет первый пропуск и сохраняет допустимый размер набора при повторном восстановлении', async () => {
+    const restored = new Blob(['restored'])
+    const added = new Blob(['added'])
+    const takePhoto = vi.fn().mockResolvedValue(added)
+    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: restored, restoredPhotoIndex: 1, restoredPhotoCount: 3, takePhoto } })
+    await wrapper.findAll('button').find((button) => button.text() === 'Снять')!.trigger('click')
+    await flushPromises()
+    expect(takePhoto).toHaveBeenCalledWith(0, 3)
+    expect(wrapper.text()).toContain('2 из 3 кадров заполнено')
+    wrapper.unmount()
+  })
+
   it('заменяет кадр через mobile browser picker на том же месте', async () => {
     const captures = [new Blob(['one']), new Blob(['two']), new Blob(['three'])]
     const wrapper = await mountSuspended(PhotoSearch)
