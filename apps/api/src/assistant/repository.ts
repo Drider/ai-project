@@ -155,9 +155,11 @@ function toAction(row: ActionRow): ActionView {
 }
 
 function toPhotoAction(row: PhotoActionRow): PhotoItemActionView {
+  const preview = parseJson<Record<string, unknown>>(row.preview_json)
   return photoItemActionView.parse({
-    id: row.id, conversationId: row.conversation_id, type: 'create_photo_item', status: row.status,
-    createdAt: row.created_at, expiresAt: row.expires_at, preview: parseJson<Record<string, unknown>>(row.preview_json),
+    id: row.id, conversationId: row.conversation_id,
+    type: preview.operation === 'update_photo_item' ? 'update_photo_item' : 'create_photo_item', status: row.status,
+    createdAt: row.created_at, expiresAt: row.expires_at, preview,
     ...(row.receipt_json ? { receipt: parseJson<Record<string, unknown>>(row.receipt_json) } : {}),
     ...(row.error_json ? { error: parseJson<Record<string, unknown>>(row.error_json) } : {}),
   })

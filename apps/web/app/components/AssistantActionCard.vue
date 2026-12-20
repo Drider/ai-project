@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { AssistantActionView } from '@gde/contracts'
 const props = defineProps<{ action: AssistantActionView; busy?: boolean }>()
-const emit = defineEmits<{ decide: [actionId: string, decision: 'confirm' | 'reject'] }>()
+const emit = defineEmits<{ decide: [actionId: string, decision: 'confirm' | 'reject']; prepared: [] }>()
+const photoConversationId = computed(() => props.action.type === 'create_photo_item' || props.action.type === 'update_photo_item' ? props.action.conversationId : undefined)
 const statusText: Record<AssistantActionView['status'], string> = { pending: 'Ждёт подтверждения', committed: 'Выполнено', rejected: 'Отклонено', expired: 'Срок подтверждения истёк', conflict: 'Данные изменились', failed: 'Не удалось сохранить' }
 const preview = computed(() => props.action.preview)
 const rows = computed(() => {
@@ -49,7 +50,7 @@ const receiptText = computed(() => {
 </script>
 
 <template>
-  <PhotoItemPreview v-if="action.type === 'create_photo_item' || action.type === 'update_photo_item'" :action="action" :busy="busy" @decide="(actionId, decision) => emit('decide', actionId, decision)" />
+  <PhotoItemPreview v-if="action.type === 'create_photo_item' || action.type === 'update_photo_item'" :action="action" :conversation-id="photoConversationId" :busy="busy" @decide="(actionId, decision) => emit('decide', actionId, decision)" @prepared="emit('prepared')" />
   <section v-else class="assistant-action" :class="'assistant-action--' + action.status" :aria-label="'Изменение: ' + statusText[action.status]">
     <div class="assistant-action__heading"><strong>{{ statusText[action.status] }}</strong><span>Изменение инвентаря</span></div>
     <dl v-if="rows.length" class="assistant-action__changes">

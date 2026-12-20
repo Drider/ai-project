@@ -177,6 +177,77 @@ describe('PhotoItemPreview', () => {
     wrapper.unmount()
   })
 
+  it('does not retry a deleted item id and preserves the draft while choosing a fresh match', async () => {
+    const { $api } = useNuxtApp()
+    const freshSearch = {
+      id: searchId, expiresAt: '2026-12-20T09:30:00.000Z', photoIds, candidates: [{ id: candidateId, name: 'Приёмник', details: 'P10F', photoIndexes: [0] }],
+      state: 'results' as const, selectedId: candidateId, query: 'Приёмник P10F', question: null, answer: null, answerNeedsRefresh: false, answerSources: [],
+      matches: [{ place: { id: 9, name: 'Актуальная коробка', location: 'Нижняя полка' }, photoIds: [], confidence: 'exact' as const, items: [{ id: 23, placeId: 9, name: 'Приёмник', details: 'Свежая заметка', photoIds: [] }] }],
+    }
+    vi.spyOn($api, 'getPhotoSearch').mockResolvedValue(freshSearch)
+    const selectPhotoCandidate = vi.spyOn($api, 'selectPhotoCandidate').mockResolvedValue(freshSearch)
+    const action = pendingAction()
+    action.type = 'update_photo_item'
+    action.status = 'conflict'
+    action.preview = {
+      operation: 'update_photo_item', searchId,
+      candidate: { id: candidateId, name: 'Приёмник', details: 'P10F', photoIndexes: [0, 1] },
+      place: { id: 8, name: 'Старая коробка', location: 'Шкаф' },
+      item: { id: 17, placeId: 8, name: 'Приёмник', details: 'Старая заметка', photoIds: [] },
+      changes: { name: 'Приёмник P10F', details: 'Черновик: маркировка P10F' },
+      after: { name: 'Приёмник P10F', details: 'Черновик: маркировка P10F', photoCount: 1 }, photoIds: [photoIds[0]],
+    }
+    action.error = { code: 'action_conflict', message: 'Вещь удалена.', current: { item: null, place: null } }
+    const wrapper = await mountSuspended(PhotoItemPreview, { props: { action } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Исходная вещь удалена')
+    expect(wrapper.text()).not.toContain('Приёмник →')
+
+    await wrapper.findAll('button').find((button) => button.text() === 'Исправить и подготовить заново')!.trigger('click')
+    await flushPromises()
+    expect(selectPhotoCandidate).toHaveBeenCalledWith(searchId, { candidateId, query: 'Приёмник P10F' })
+    expect(wrapper.text()).toContain('удалена')
+    expect(wrapper.text()).not.toContain('Старая коробка · Шкаф')
+    await wrapper.get('select').setValue('23')
+    await wrapper.findAll('button').find((button) => button.text() === 'Продолжить')!.trigger('click')
+    await flushPromises()
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('Приёмник P10F')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('Черновик: маркировка P10F')
+    expect((wrapper.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true)
+    await wrapper.get('button.photo-item-preview__primary').trigger('click')
+    await flushPromises()
+    expect($api.preparePhotoItemAction).toHaveBeenCalledWith(searchId, {
+      mode: 'update', candidateId, itemId: 23, name: 'Приёмник P10F', details: 'Черновик: маркировка P10F', photoIds: [photoIds[0]], clientRequestId: expect.any(String),
+    }, undefined)
+    wrapper.unmount()
+  })
+
+  it('keeps pasted overlong update text and blocks preview with field errors', async () => {
+    const matches: AskMatch[] = [{
+      place: { id: 8, name: 'Мастерская', location: 'Шкаф' }, photoIds: [], confidence: 'exact',
+      items: [{ id: 17, placeId: 8, name: 'Приёмник', details: 'P10F', photoIds: [] }],
+    }]
+    const wrapper = await mountSuspended(PhotoItemPreview, {
+      props: { searchId, candidate: { id: candidateId, name: 'Приёмник', details: 'P10F', photoIndexes: [] }, photoIds: [], matches },
+    })
+    await flushPromises()
+    await wrapper.get('.photo-item-preview__link').trigger('click')
+    await wrapper.get('select').setValue('17')
+    await wrapper.findAll('button').find((button) => button.text() === 'Продолжить')!.trigger('click')
+    await flushPromises()
+    const longName = 'Н'.repeat(201)
+    const longDetails = 'Д'.repeat(301)
+    await wrapper.get('input').setValue(longName)
+    await wrapper.get('textarea').setValue(longDetails)
+
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe(longName)
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe(longDetails)
+    expect(wrapper.text()).toContain('Название: не более 200 символов')
+    expect(wrapper.text()).toContain('Детали: не более 300 символов')
+    expect(wrapper.get('button.photo-item-preview__primary').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
   it('shows a failed decision request on the prepared action card', async () => {
     const { $api } = useNuxtApp()
     vi.spyOn($api, 'decidePhotoItemAction').mockRejectedValue(new Error('offline'))

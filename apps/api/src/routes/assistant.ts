@@ -209,11 +209,11 @@ export function createAssistantRoutes(deps: AssistantRouteDeps = { enabled: fals
 
   api.post('/assistant/conversations/:id/photo-actions', zValidator('json', assistantPhotoItemActionInput, (result, c) => {
     if (!result.success) return c.json(invalid, 400)
-  }), (c) => {
+  }), async (c) => {
     const conversationId = parseId(c.req.param('id'))
     if (!conversationId || !deps.photoActions) return c.json(notFound, 404)
     const { searchId, ...input } = c.req.valid('json')
-    try { return c.json(deps.photoActions.preparePhotoAction(searchId, input, conversationId)) }
+    try { return c.json(await deps.photoActions.preparePhotoAction(searchId, input, conversationId)) }
     catch (error) { return photoActionError(c, error) }
   })
   api.get('/assistant/conversations/:id/photo-actions/:actionId', (c) => {

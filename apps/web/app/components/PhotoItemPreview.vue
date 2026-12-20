@@ -14,6 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   decide: [actionId: string, decision: 'confirm' | 'reject']
   prepared: []
+  updated: [action: PhotoItemActionView]
 }>()
 const { $api } = useNuxtApp()
 const places = ref<PlaceSummary[]>([])
@@ -35,6 +36,10 @@ const errorMessage = ref('')
 const photoUrls = shallowRef<string[]>([])
 const existingPhotoUrls = shallowRef<string[]>([])
 const draftSearchId = ref<string | undefined>(props.searchId)
+const retryMatches = shallowRef<AskMatch[] | null>(null)
+const retryUpdateDraft = shallowRef<{ name?: string; details?: string | null } | null>(null)
+const updateNameTooLong = computed(() => name.value.length > 200)
+const updateDetailsTooLong = computed(() => details.value.length > 300)
 let requestId = ''
 let requestFingerprint = ''
 let sequence = 0
@@ -59,7 +64,7 @@ const eligiblePhotoIds = computed(() => {
 })
 const existingItems = computed(() => {
   const items = new Map<number, ExistingItem>()
-  for (const match of props.matches ?? []) {
+  for (const match of retryMatches.value ?? props.matches ?? []) {
     for (const item of match.items) {
       if (!items.has(item.id)) items.set(item.id, { ...item, photoIds: item.photoIds ?? [], placeName: match.place.name, location: match.place.location })
     }
@@ -71,17 +76,24 @@ const actionCandidate = computed(() => actionPreview.value?.candidate as Record<
 const actionPhotoIds = computed(() => Array.isArray(actionPreview.value?.photoIds) ? actionPreview.value.photoIds.filter((id): id is string => typeof id === 'string') : [])
 const isUpdateAction = computed(() => action.value?.type === 'update_photo_item')
 const actionConflict = computed(() => action.value?.error?.current as Record<string, unknown> | undefined)
+const itemWasDeleted = computed(() => !!actionConflict.value && Object.hasOwn(actionConflict.value, 'item') && actionConflict.value.item === null)
 const actionItem = computed(() => {
+  if (itemWasDeleted.value) return undefined
   const current = actionConflict.value?.item
   return current && typeof current === 'object' ? current as Record<string, unknown> : actionPreview.value?.item as Record<string, unknown> | undefined
 })
 const actionPlace = computed(() => {
+  if (itemWasDeleted.value) return undefined
   const current = actionConflict.value?.place
   return current && typeof current === 'object' ? current as Record<string, unknown> : actionPreview.value?.place as Record<string, unknown> | undefined
 })
 const actionAfter = computed(() => {
   const previous = actionPreview.value?.after as Record<string, unknown> | undefined
   const changes = actionPreview.value?.changes as Record<string, unknown> | undefined
+  if (action.value?.status === 'committed' && isUpdateAction.value) {
+    const receiptIds = Array.isArray(action.value.receipt?.photoIds) ? action.value.receipt.photoIds.filter((id): id is number => typeof id === 'number') : []
+    return { name: previous?.name, details: previous?.details, photoCount: receiptIds.length }
+  }
   if (action.value?.status !== 'conflict' || !isUpdateAction.value || !actionItem.value) return previous
   const currentPhotoIds = Array.isArray(actionItem.value.photoIds) ? actionItem.value.photoIds : []
   return {
@@ -146,8 +158,9 @@ async function loadActionPhotos(currentAction: PhotoItemActionView) {
   const searchId = typeof currentAction.preview.searchId === 'string' ? currentAction.preview.searchId : props.searchId
   if (!searchId) return
   const conflict = currentAction.error?.current as Record<string, unknown> | undefined
+  const deleted = currentAction.status === 'conflict' && !!conflict && Object.hasOwn(conflict, 'item') && conflict.item === null
   const latestItem = currentAction.status === 'conflict' && conflict?.item && typeof conflict.item === 'object' ? conflict.item as Record<string, unknown> : undefined
-  const savedItem = latestItem ?? currentAction.preview.item as Record<string, unknown> | undefined
+  const savedItem = latestItem ?? (deleted ? undefined : currentAction.preview.item as Record<string, unknown> | undefined)
   const oldItemId = typeof savedItem?.id === 'number' ? savedItem.id : null
   const oldPhotoIds = Array.isArray(savedItem?.photoIds) ? savedItem.photoIds.filter((id): id is number => typeof id === 'number') : []
   const [loaded, oldPhotos] = await Promise.all([
@@ -204,12 +217,16 @@ async function prepare() {
 function beginUpdate(itemId: number) {
   const found = existingItems.value.find(({ id }) => id === itemId)
   if (!found) return
+  const preserveSelectedPhotos = retryUpdateDraft.value !== null
   editorMode.value = 'update'
   selectedExistingId.value = itemId
   existingItem.value = found
-  name.value = found.name
-  details.value = found.details ?? ''
-  selectedPhotoIds.value = []
+  name.value = retryUpdateDraft.value?.name ?? found.name
+  details.value = retryUpdateDraft.value && Object.hasOwn(retryUpdateDraft.value, 'details')
+    ? retryUpdateDraft.value.details ?? ''
+    : found.details ?? ''
+  retryUpdateDraft.value = null
+  if (!preserveSelectedPhotos) selectedPhotoIds.value = []
   requestId = ''
   requestFingerprint = ''
   sequence++
@@ -217,19 +234,23 @@ function beginUpdate(itemId: number) {
 }
 
 function returnToCreate() {
+  const preserveSelectedPhotos = retryUpdateDraft.value !== null
   editorMode.value = 'create'
   selectedExistingId.value = ''
   existingItem.value = null
-  selectedPhotoIds.value = []
-  name.value = candidate.value?.name ?? ''
-  details.value = candidate.value?.details ?? ''
+  if (!preserveSelectedPhotos) selectedPhotoIds.value = []
+  name.value = retryUpdateDraft.value?.name ?? candidate.value?.name ?? ''
+  details.value = retryUpdateDraft.value && Object.hasOwn(retryUpdateDraft.value, 'details')
+    ? retryUpdateDraft.value.details ?? ''
+    : candidate.value?.details ?? ''
+  retryUpdateDraft.value = null
   releaseExistingPhotos()
 }
 
 async function prepareUpdate() {
   const searchId = sourceSearchId.value
   const item = existingItem.value
-  if (!searchId || !candidate.value || !item || saving.value || action.value) return
+  if (!searchId || !candidate.value || !item || saving.value || action.value || updateNameTooLong.value || updateDetailsTooLong.value) return
   const nextName = name.value.trim()
   const nextDetails = details.value.trim() || null
   const input: {
@@ -271,6 +292,7 @@ function decide(decision: 'confirm' | 'reject') {
   void $api.decidePhotoItemAction(id, decision, action.value.conversationId).then((next) => {
     localAction.value = next
     void loadActionPhotos(next)
+    if (decision === 'confirm' && next.status === 'committed' && next.type === 'update_photo_item') emit('updated', next)
   }).catch((error) => {
     errorMessage.value = error instanceof ApiRequestError ? error.message : 'Не удалось сохранить решение. Попробуйте ещё раз.'
   }).finally(() => { saving.value = false })
@@ -288,6 +310,56 @@ function retryDraft() {
   if (preview.operation === 'update_photo_item') {
     const priorItem = preview.item as Record<string, unknown> | undefined
     const latest = current.error?.current as Record<string, unknown> | undefined
+    const deleted = !!latest && Object.hasOwn(latest, 'item') && latest.item === null
+    if (deleted) {
+      const changes = preview.changes as Record<string, unknown> | undefined
+      retryUpdateDraft.value = {
+        ...(typeof changes?.name === 'string' ? { name: changes.name } : {}),
+        ...(changes && Object.hasOwn(changes, 'details') ? { details: changes.details as string | null } : {}),
+      }
+      draftCandidate.value = previewCandidate && typeof previewCandidate.id === 'string' ? {
+        id: previewCandidate.id,
+        name: String(previewCandidate.name ?? ''),
+        details: typeof previewCandidate.details === 'string' ? previewCandidate.details : null,
+        photoIndexes: Array.isArray(previewCandidate.photoIndexes) ? previewCandidate.photoIndexes.filter((index): index is number => typeof index === 'number') : [],
+      } : null
+      selectedPhotoIds.value = [...previousPhotos]
+      localAction.value = null
+      editingAction.value = true
+      editorMode.value = 'choose-update'
+      existingItem.value = null
+      selectedExistingId.value = ''
+      retryMatches.value = []
+      errorMessage.value = ''
+      requestId = ''
+      requestFingerprint = ''
+      releasePhotos()
+      releaseExistingPhotos()
+      loading.value = true
+      void (searchId ? $api.getPhotoSearch(searchId) : Promise.resolve(null)).then(async (source) => {
+        if (!source || !draftCandidate.value) throw new Error('source_missing')
+        sourcePhotoIds.value = source.photoIds
+        const fresh = await $api.selectPhotoCandidate(searchId!, {
+          candidateId: draftCandidate.value.id,
+          query: source.query?.trim() || [draftCandidate.value.name, draftCandidate.value.details].filter(Boolean).join(' '),
+        })
+        retryMatches.value = fresh.matches
+        places.value = await $api.listPlaces()
+        selectedPhotoIds.value = selectedPhotoIds.value.filter((id) => eligiblePhotoIds.value.includes(id))
+        if (!fresh.matches.some((match) => match.items.length)) {
+          editorMode.value = 'create'
+          name.value = retryUpdateDraft.value?.name ?? draftCandidate.value.name
+          details.value = retryUpdateDraft.value && Object.hasOwn(retryUpdateDraft.value, 'details')
+            ? retryUpdateDraft.value.details ?? ''
+            : draftCandidate.value.details ?? ''
+          retryUpdateDraft.value = null
+        }
+        await loadSourcePhotos(eligiblePhotoIds.value)
+      }).catch((error) => {
+        errorMessage.value = error instanceof ApiRequestError ? error.message : 'Не удалось обновить результаты поиска.'
+      }).finally(() => { loading.value = false })
+      return
+    }
     const latestItem = latest?.item && typeof latest.item === 'object' ? latest.item as Record<string, unknown> : null
     const latestPlace = latest?.place && typeof latest.place === 'object' ? latest.place as Record<string, unknown> : null
     const sourcePlace = preview.place as Record<string, unknown> | undefined
@@ -392,7 +464,8 @@ onBeforeUnmount(() => { sequence++; releasePhotos(); releaseExistingPhotos() })
         <div><strong>{{ statusText }}</strong><p v-if="action.status === 'pending'" class="photo-item-preview__muted">Каталог изменится только после подтверждения.</p></div>
       </header>
       <template v-if="isUpdateAction">
-        <dl class="photo-item-preview__details">
+        <p v-if="itemWasDeleted" class="photo-item-preview__error" role="alert">Исходная вещь удалена. Предыдущее изменение не применено.</p>
+        <dl v-else class="photo-item-preview__details">
           <dt>Вещь</dt><dd>{{ actionItem?.name }} → <strong>{{ actionAfter?.name }}</strong></dd>
           <dt>Коробка</dt><dd>{{ actionPlace?.name }} · {{ actionPlace?.location }}</dd>
           <dt>Детали</dt><dd><span>Было: {{ actionItem?.details || 'без заметки' }}</span><br><strong>Станет: {{ actionAfter?.details || 'без заметки' }}</strong></dd>
@@ -415,7 +488,7 @@ onBeforeUnmount(() => { sequence++; releasePhotos(); releaseExistingPhotos() })
         <img v-for="(url, index) in photoUrls" :key="`new-${index}`" v-show="url" :src="url" :alt="`Выбранное фото вещи ${index + 1}`">
       </div>
       <p v-if="action.status === 'pending' && !isUpdateAction" class="photo-item-preview__muted">Проверьте каталог на возможный дубль. Похожие записи не подтверждают, что это та же вещь.</p>
-      <p v-if="action.status === 'committed'" class="photo-item-preview__success">{{ isUpdateAction ? 'Сведения обновлены. Сохранённые и новые фото остаются в карточке вещи.' : actionPhotoIds.length ? 'Выбранные снимки теперь хранятся в карточке вещи и переживут удаление чата и истечение поиска.' : 'Вещь добавлена в каталог без фотографии.' }}</p>
+      <p v-if="action.status === 'committed'" class="photo-item-preview__success">{{ isUpdateAction ? `Сведения обновлены. В карточке вещи теперь ${actionAfter?.photoCount ?? 0} фото.` : actionPhotoIds.length ? 'Выбранные снимки теперь хранятся в карточке вещи и переживут удаление чата и истечение поиска.' : 'Вещь добавлена в каталог без фотографии.' }}</p>
       <p v-if="action.error?.message" class="photo-item-preview__error" role="alert">{{ action.error.message }}</p>
       <p v-if="errorMessage" class="photo-item-preview__error" role="alert">{{ errorMessage }}</p>
       <div v-if="action.status === 'pending'" class="photo-item-preview__buttons">
@@ -428,6 +501,7 @@ onBeforeUnmount(() => { sequence++; releasePhotos(); releaseExistingPhotos() })
     </template>
     <template v-else-if="editorMode === 'choose-update'">
       <div class="photo-item-preview__header"><strong>Дополнить запись</strong><span>Выберите существующую вещь из результатов поиска.</span></div>
+      <p v-if="retryUpdateDraft" class="photo-item-preview__muted">Исходная вещь удалена. Выберите актуальную запись или добавьте новую; ваши правки сохранены.</p>
       <label class="photo-item-preview__field">Существующая вещь
         <select v-model.number="selectedExistingId" :disabled="saving">
           <option value="">Выберите вещь</option>
@@ -444,11 +518,13 @@ onBeforeUnmount(() => { sequence++; releasePhotos(); releaseExistingPhotos() })
       <div class="photo-item-preview__header"><strong>Дополнить существующую запись</strong><span>{{ existingItem.name }} · {{ existingItem.placeName }} · {{ existingItem.location }}</span></div>
       <p class="photo-item-preview__muted">Текущие заметки и фото сохраняются. Здесь можно изменить название или детали и добавить только отмеченные новые снимки.</p>
       <label class="photo-item-preview__field">Название
-        <input v-model="name" maxlength="200" autocomplete="off" :disabled="saving">
+        <input v-model="name" autocomplete="off" :disabled="saving">
       </label>
+      <p v-if="updateNameTooLong" class="photo-item-preview__error" role="alert">Название: не более 200 символов.</p>
       <label class="photo-item-preview__field">Детали и заметки
-        <textarea v-model="details" maxlength="300" rows="3" :disabled="saving" />
+        <textarea v-model="details" rows="3" :disabled="saving" />
       </label>
+      <p v-if="updateDetailsTooLong" class="photo-item-preview__error" role="alert">Детали: не более 300 символов.</p>
       <div v-if="existingPhotoUrls.some(Boolean)" class="photo-item-preview__photos">
         <img v-for="(url, index) in existingPhotoUrls" :key="`existing-${index}`" v-show="url" :src="url" :alt="`Уже сохранённое фото ${index + 1}`">
       </div>
@@ -464,7 +540,7 @@ onBeforeUnmount(() => { sequence++; releasePhotos(); releaseExistingPhotos() })
       <p v-else class="photo-item-preview__muted">Для этого предмета нет новых подходящих снимков. Можно обновить только характеристики.</p>
       <p v-if="errorMessage" class="photo-item-preview__error" role="alert">{{ errorMessage }}</p>
       <div class="photo-item-preview__buttons">
-        <button type="button" class="photo-item-preview__primary" :disabled="loading || saving || !name.trim()" @click="prepareUpdate">{{ saving ? 'Готовлю предпросмотр…' : 'Предпросмотр дополнения' }}</button>
+        <button type="button" class="photo-item-preview__primary" :disabled="loading || saving || !name.trim() || updateNameTooLong || updateDetailsTooLong" @click="prepareUpdate">{{ saving ? 'Готовлю предпросмотр…' : 'Предпросмотр дополнения' }}</button>
         <button type="button" :disabled="saving" @click="editorMode = 'choose-update'">Выбрать другую вещь</button>
       </div>
     </template>

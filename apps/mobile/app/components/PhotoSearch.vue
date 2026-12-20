@@ -327,7 +327,7 @@ onBeforeUnmount(() => {
     <div v-if="result && showMatches" class="grid gap-2" aria-label="Результаты поиска по фото">
       <h3 v-if="result.matches.length" class="font-semibold">Похожие вещи в каталоге</h3>
       <AskResults :matches="result.matches" />
-      <PhotoItemPreview v-if="candidate && result.selectedId" :search-id="result.id" :candidate="candidate" :photo-ids="result.photoIds" :matches="result.matches" />
+      <PhotoItemPreview v-if="candidate && result.selectedId" :search-id="result.id" :candidate="candidate" :photo-ids="result.photoIds" :matches="result.matches" @updated="searchSelected" />
     </div>
   </section>
 </template>

@@ -2,7 +2,7 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { useNuxtApp } from '#app'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import type { PhotoSearchView } from '@gde/contracts'
+import type { PhotoItemActionView, PhotoSearchView } from '@gde/contracts'
 import PhotoSearch from './PhotoSearch.vue'
 
 let startPhotoSearch: ReturnType<typeof vi.spyOn>
@@ -208,6 +208,44 @@ it('показывает карточки после сбоя ответа и п
   expect(selectPhotoCandidate).toHaveBeenCalledWith('search', { candidateId: 'first', query: 'Приёмник P10F' })
   expect(startPhotoSearch).toHaveBeenCalledTimes(1)
   expect(wrapper.text()).toContain('Он на верхней полке.')
+  wrapper.unmount()
+})
+
+it('refreshes the selected search after an existing item is updated', async () => {
+  const initial = { ...choice(), state: 'results' as const, selectedId: 'first', query: 'Приёмник P10F', matches: [{
+    place: { id: 8, name: 'Мастерская', location: 'Шкаф' }, photoIds: [], confidence: 'exact' as const,
+    items: [{ id: 17, placeId: 8, name: 'Приёмник', details: null, photoIds: [] }],
+  }] }
+  const refreshed = { ...initial, matches: [{
+    place: { id: 8, name: 'Мастерская', location: 'Шкаф' }, photoIds: [], confidence: 'exact' as const,
+    items: [{ id: 17, placeId: 8, name: 'Приёмник', details: 'Маркировка P10F', photoIds: [] }],
+  }], answerNeedsRefresh: true }
+  startPhotoSearch.mockResolvedValue(initial)
+  selectPhotoCandidate.mockResolvedValue(refreshed)
+  const { $api } = useNuxtApp()
+  vi.spyOn($api, 'listPlaces').mockResolvedValue([{ id: 8, name: 'Мастерская', location: 'Шкаф', hint: null, itemCount: 1, photoIds: [] }])
+  vi.spyOn($api, 'loadPhotoSearchPhoto').mockResolvedValue(capture)
+  const pending: PhotoItemActionView = {
+    id: 'action', type: 'update_photo_item', status: 'pending', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 1800000).toISOString(),
+    preview: { operation: 'update_photo_item', searchId: 'search', candidate: candidates[0], place: { id: 8, name: 'Мастерская', location: 'Шкаф' }, item: { id: 17, placeId: 8, name: 'Приёмник', details: null, photoIds: [] }, changes: { details: 'Маркировка P10F' }, after: { name: 'Приёмник', details: 'Маркировка P10F', photoCount: 0 }, photoIds: [] },
+  }
+  vi.spyOn($api, 'preparePhotoItemAction').mockResolvedValue(pending)
+  vi.spyOn($api, 'decidePhotoItemAction').mockResolvedValue({ ...pending, status: 'committed', receipt: { itemId: 17, photoIds: [] } })
+  const wrapper = await mountSuspended(PhotoSearch, { props: { restoredCapture: { photo: capture, target: {} } } })
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  await wrapper.get('.photo-item-preview__link').trigger('click')
+  await wrapper.get('.photo-item-preview select').setValue('17')
+  await wrapper.findAll('.photo-item-preview button').find((button) => button.text() === 'Продолжить')!.trigger('click')
+  await flushPromises()
+  await wrapper.get('.photo-item-preview textarea').setValue('Маркировка P10F')
+  await wrapper.findAll('.photo-item-preview button').find((button) => button.text() === 'Предпросмотр дополнения')!.trigger('click')
+  await flushPromises()
+  await wrapper.findAll('.photo-item-preview button').find((button) => button.text() === 'Подтвердить дополнение')!.trigger('click')
+  await flushPromises()
+
+  expect(selectPhotoCandidate).toHaveBeenCalledWith('search', { candidateId: 'first', query: 'Приёмник P10F' })
+  expect(wrapper.text()).toContain('Ответ требует обновления')
   wrapper.unmount()
 })
 

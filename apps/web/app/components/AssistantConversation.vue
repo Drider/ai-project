@@ -112,9 +112,9 @@ onBeforeUnmount(() => photos.value.forEach(({ url }) => URL.revokeObjectURL(url)
       <div v-if="state.loading && !state.events.length" class="empty-state" role="status">Загружаю диалог…</div>
       <template v-for="event in state.events" :key="event.id">
         <AssistantMessage :event="event" :busy="busy" :selecting="state.selectingPhotoTurnId === event.turnId" @select-candidate="(turnId, candidateId) => emit('selectPhotoCandidate', turnId, candidateId)" @photo-action-prepared="emit('refresh')" />
-        <AssistantActionCard v-if="event.part.type === 'action' && actionEvents.get(event.part.actionId)?.event.id === event.id" :action="actionEvents.get(event.part.actionId)!.action" :busy="state.decidingActionId === event.part.actionId" @decide="forwardDecision" />
+        <AssistantActionCard v-if="event.part.type === 'action' && actionEvents.get(event.part.actionId)?.event.id === event.id" :action="actionEvents.get(event.part.actionId)!.action" :busy="state.decidingActionId === event.part.actionId" @decide="forwardDecision" @prepared="emit('refresh')" />
       </template>
-      <AssistantActionCard v-if="state.pendingAction && !renderedActionIds.has(state.pendingAction.id)" :action="state.pendingAction" :busy="state.decidingActionId === state.pendingAction.id" @decide="forwardDecision" />
+      <AssistantActionCard v-if="state.pendingAction && !renderedActionIds.has(state.pendingAction.id)" :action="state.pendingAction" :busy="state.decidingActionId === state.pendingAction.id" @decide="forwardDecision" @prepared="emit('refresh')" />
       <div v-if="!state.events.length && !state.loading" class="assistant-empty">Спросите, где лежит вещь, или попросите изменить инвентарь.</div>
     </section>
     <form class="assistant-composer" @submit.prevent="send">

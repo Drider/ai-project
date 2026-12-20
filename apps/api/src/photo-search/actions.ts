@@ -138,7 +138,7 @@ export function createPhotoActionService(options: {
   }
 
   return {
-    preparePhotoAction(searchId: string, unparsed: PhotoItemActionInput, conversationId?: string): PhotoItemActionView {
+    async preparePhotoAction(searchId: string, unparsed: PhotoItemActionInput, conversationId?: string): Promise<PhotoItemActionView> {
       const input = photoItemActionInput.parse(unparsed)
       const digestInput = input.mode === 'update' ? input : (({ mode: _mode, ...createInput }) => createInput)(input)
       const requestDigest = createHash('sha256').update(stableJson({ searchId, conversationId: conversationId ?? null, input: digestInput })).digest('hex')
@@ -162,10 +162,34 @@ export function createPhotoActionService(options: {
         }
         const place = inventory.getPlaceVersioned(item.placeId)
         if (!place) throw new PhotoActionError('not_found', 'Место хранения не найдено.')
-        const currentPhotoIds = (db.prepare('SELECT id FROM item_photos WHERE item_id=? ORDER BY id').all(item.id) as { id: number }[]).map(({ id }) => id)
-        const alreadyAttached = new Set((db.prepare('SELECT source_photo_id FROM item_photos WHERE item_id=? AND source_search_id=? AND source_photo_id IS NOT NULL').all(item.id, searchId) as { source_photo_id: string }[]).map(({ source_photo_id }) => source_photo_id))
-        const alreadyAttachedPhotoIds = input.photoIds.filter((id) => alreadyAttached.has(id))
-        const newPhotoIds = input.photoIds.filter((id) => !alreadyAttached.has(id))
+        const currentPhotoRows = db.prepare('SELECT id, file_name, content_sha256 FROM item_photos WHERE item_id=? ORDER BY id').all(item.id) as { id: number; file_name: string; content_sha256: string | null }[]
+        const currentPhotoIds = currentPhotoRows.map(({ id }) => id)
+        const existingHashes = new Set(currentPhotoRows.map(({ content_sha256 }) => content_sha256).filter((value): value is string => !!value))
+        const alreadyAttachedBySource = new Set((db.prepare('SELECT source_photo_id FROM item_photos WHERE item_id=? AND source_search_id=? AND source_photo_id IS NOT NULL').all(item.id, searchId) as { source_photo_id: string }[]).map(({ source_photo_id }) => source_photo_id))
+        if (input.photoIds.length) {
+          const legacyRows = currentPhotoRows.filter(({ content_sha256 }) => !content_sha256)
+          const legacyHashes = await Promise.all(legacyRows.map(async ({ file_name }) => {
+            try { return createHash('sha256').update((await itemPhotos.read(file_name)).data).digest('hex') }
+            catch { return null }
+          }))
+          legacyHashes.forEach((value) => { if (value) existingHashes.add(value) })
+        }
+        const sourceById = new Map(availablePhotos.map((photo) => [photo.id, photo]))
+        const selectedHashes = await Promise.all(input.photoIds.map(async (id) => {
+          const source = sourceById.get(id)
+          if (!source) return null
+          try { return createHash('sha256').update((await sourcePhotos.read(source.fileName)).data).digest('hex') }
+          catch { return null }
+        }))
+        if (selectedHashes.some((value) => !value)) throw new PhotoActionError('photo_search_expired', 'Один из исходных снимков больше недоступен. Загрузите фото ещё раз.')
+        const duplicateIds = new Set<string>()
+        input.photoIds.forEach((id, index) => {
+          const hash = selectedHashes[index]!
+          if (alreadyAttachedBySource.has(id) || existingHashes.has(hash)) duplicateIds.add(id)
+          else existingHashes.add(hash)
+        })
+        const alreadyAttachedPhotoIds = input.photoIds.filter((id) => duplicateIds.has(id))
+        const newPhotoIds = input.photoIds.filter((id) => !duplicateIds.has(id))
         const changes: { name?: string; details?: string | null } = {}
         if (input.name !== undefined && input.name !== item.name) changes.name = input.name
         if (input.details !== undefined && input.details !== item.details) changes.details = input.details
