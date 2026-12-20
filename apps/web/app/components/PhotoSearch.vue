@@ -183,8 +183,9 @@ function restore() {
     if (!current()) return
     const blobs = await Promise.all(view.photoIds.map((photoId) => $api.loadPhotoSearchPhoto(view.id, photoId)))
     if (!current()) return
-    previewPhoto(blobs[0])
+    photoPreviews.value.forEach((url) => URL.revokeObjectURL(url))
     photoPreviews.value = blobs.map((blob) => URL.createObjectURL(blob))
+    preview.value = photoPreviews.value.at(-1) ?? ''
     preview.value = photoPreviews.value.at(-1) ?? ''
     showResult(view)
   }, 'Не удалось восстановить поиск. Попробуйте ещё раз.')

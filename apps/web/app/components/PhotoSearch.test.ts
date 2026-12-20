@@ -41,6 +41,18 @@ describe('PhotoSearch', () => {
     wrapper.unmount()
   })
 
+  it('создаёт ровно один object URL на каждый восстановленный серверный снимок', async () => {
+    const { $api } = useNuxtApp()
+    vi.spyOn($api, 'getPhotoSearch').mockResolvedValue({ ...choice(), photoIds: ['photo-1', 'photo-2'] })
+    vi.spyOn($api, 'loadPhotoSearchPhoto').mockResolvedValue(capture)
+    const createUrl = vi.mocked(URL.createObjectURL)
+    sessionStorage.setItem('gde-photo-search-id', 'search')
+    const wrapper = await mountSuspended(PhotoSearch)
+    await flushPromises()
+    expect(createUrl).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
   it('добавляет до трёх кадров, позволяет убрать отдельный кадр и отправляет вопрос', async () => {
     const wrapper = await mountSuspended(PhotoSearch, { props: { takePhoto: async () => capture } })
     const shoot = wrapper.findAll('button').find((button) => button.text() === 'Снять')!

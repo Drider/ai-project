@@ -2,7 +2,7 @@
 import { ApiRequestError } from '@gde/api-client'
 import type { PhotoSearchView } from '@gde/contracts'
 
-const props = defineProps<{ takePhoto?: (photoIndex?: number, photoCount?: number) => Promise<Blob | null>; restoredPhoto?: Blob | null; restoredPhotoIndex?: number; restoredPhotoCount?: number }>()
+const props = defineProps<{ takePhoto?: (photoIndex?: number, photoCount?: number, question?: string) => Promise<Blob | null>; restoredPhoto?: Blob | null; restoredPhotoIndex?: number; restoredPhotoCount?: number; restoredQuestion?: string }>()
 const emit = defineEmits<{ restored: [] }>()
 const { $api } = useNuxtApp()
 const headingId = useId()
@@ -177,7 +177,7 @@ async function openCamera(photoIndex?: number) {
   cameraBusy.value = true
   errorMessage.value = ''
   try {
-    const blob = await takePhoto(targetIndex, targetCount)
+    const blob = await takePhoto(targetIndex, targetCount, question.value)
     if (!disposed && blob) usePhoto(blob, targetIndex, targetCount)
   } catch {
     if (!disposed) errorMessage.value = 'Не удалось открыть камеру. Проверьте разрешение или выберите файл.'
@@ -223,6 +223,7 @@ function restore() {
 watch(() => props.restoredPhoto, (blob) => {
   if (!blob) return
   usePhoto(blob, props.restoredPhotoIndex, props.restoredPhotoCount)
+  question.value = props.restoredQuestion ?? ''
   emit('restored')
 }, { immediate: true })
 

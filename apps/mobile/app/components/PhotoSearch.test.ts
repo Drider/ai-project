@@ -104,6 +104,13 @@ describe('PhotoSearch', () => {
     wrapper.unmount()
   })
 
+  it('восстанавливает вопрос в новом компоненте после camera recovery', async () => {
+    const restored = new Blob(['restored'])
+    const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: restored, restoredPhotoIndex: 0, restoredPhotoCount: 1, restoredQuestion: 'Где такой P10F?' } })
+    expect((wrapper.get('input[maxlength="500"]').element as HTMLInputElement).value).toBe('Где такой P10F?')
+    wrapper.unmount()
+  })
+
   it('верхняя камера заполняет первый пропуск и сохраняет допустимый размер набора при повторном восстановлении', async () => {
     const restored = new Blob(['restored'])
     const added = new Blob(['added'])
@@ -111,7 +118,7 @@ describe('PhotoSearch', () => {
     const wrapper = await mountSuspended(PhotoSearch, { props: { restoredPhoto: restored, restoredPhotoIndex: 1, restoredPhotoCount: 3, takePhoto } })
     await wrapper.findAll('button').find((button) => button.text() === 'Снять')!.trigger('click')
     await flushPromises()
-    expect(takePhoto).toHaveBeenCalledWith(0, 3)
+    expect(takePhoto).toHaveBeenCalledWith(0, 3, '')
     expect(wrapper.text()).toContain('2 из 3 кадров заполнено')
     wrapper.unmount()
   })
