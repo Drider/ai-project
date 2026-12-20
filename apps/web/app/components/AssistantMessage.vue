@@ -2,7 +2,7 @@
 import type { AssistantEvent } from '@gde/contracts'
 import { assistantDisplay, renderAssistantMarkdown } from '../utils/assistant-message.ts'
 const props = defineProps<{ event: AssistantEvent; busy?: boolean; selecting?: boolean }>()
-const emit = defineEmits<{ selectCandidate: [turnId: string, candidateId: string] }>()
+const emit = defineEmits<{ selectCandidate: [turnId: string, candidateId: string]; photoActionPrepared: [] }>()
 const { $api } = useNuxtApp()
 const part = computed(() => props.event.part)
 const display = computed(() => part.value.type === 'assistant_reply' ? assistantDisplay(part.value.reply) : null)
@@ -69,9 +69,10 @@ const warning = computed(() => {
     </div>
     <p v-if="part.answer">{{ part.answer }}</p>
     <AskResults v-if="part.matches.length" :matches="part.matches" />
-    <p v-else-if="part.state === 'unreadable'">Предметы на снимке не удалось различить.</p>
+    <PhotoItemPreview v-if="part.state === 'results' && selectedCandidate && part.searchId" :search-id="part.searchId" :candidate="selectedCandidate" :photo-ids="part.photoIds" :conversation-id="event.conversationId" @prepared="emit('photoActionPrepared')" />
+    <p v-if="part.state === 'unreadable'">Предметы на снимке не удалось различить.</p>
     <p v-else-if="part.state === 'choose'">Для этого поиска ещё нужно выбрать предмет.</p>
-    <p v-else>В каталоге не нашлось похожих вещей.</p>
+    <p v-else-if="part.state === 'results' && !part.matches.length">В каталоге не нашлось похожих вещей.</p>
   </article>
   <article v-else-if="part.type === 'notice'" class="assistant-notice" role="status"><p>{{ part.text }}</p></article>
   <article v-else-if="part.type === 'tool_result' && part.outcome.status === 'error'" class="assistant-notice" role="alert"><p>{{ part.outcome.error.message }}</p></article>

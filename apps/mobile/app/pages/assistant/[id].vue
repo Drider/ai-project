@@ -27,6 +27,6 @@ async function removeConversation() {
 <template>
   <div>
     <p v-if="deleteError" class="assistant-error" role="alert">{{ deleteError }}</p>
-    <AssistantConversation v-if="assistant.state.value" :state="assistant.state.value" :take-photo="camera" :restored-photo="restoredPhoto?.conversationId === conversationId ? restoredPhoto.photo : null" :restored-question="restoredPhoto?.conversationId === conversationId ? restoredPhoto.question : null" @photo-consumed="restoredPhoto = null" @send="assistant.send" @send-photos="assistant.sendPhotos" @select-photo-candidate="assistant.selectPhotoCandidate" @decide="assistant.decide" @load-earlier="assistant.loadEarlier" @retry="assistant.refresh" @retry-interrupted="assistant.retryInterrupted" @delete="removeConversation" />
+    <AssistantConversation v-if="assistant.state.value" :state="assistant.state.value" :take-photo="camera" :restored-photo="restoredPhoto?.conversationId === conversationId ? restoredPhoto.photo : null" :restored-question="restoredPhoto?.conversationId === conversationId ? restoredPhoto.question : null" @photo-consumed="restoredPhoto = null" @send="assistant.send" @send-photos="assistant.sendPhotos" @select-photo-candidate="assistant.selectPhotoCandidate" @decide="assistant.decide" @load-earlier="assistant.loadEarlier" @retry="assistant.refresh" @refresh="assistant.refresh" @retry-interrupted="assistant.retryInterrupted" @delete="removeConversation" />
   </div>
 </template>

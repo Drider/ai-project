@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { ActionView } from '@gde/contracts'
-const props = defineProps<{ action: ActionView; busy?: boolean }>()
+import type { AssistantActionView } from '@gde/contracts'
+const props = defineProps<{ action: AssistantActionView; busy?: boolean }>()
 const emit = defineEmits<{ decide: [actionId: string, decision: 'confirm' | 'reject'] }>()
-const statusText: Record<ActionView['status'], string> = { pending: 'Ждёт подтверждения', committed: 'Выполнено', rejected: 'Отклонено', expired: 'Срок подтверждения истёк', conflict: 'Данные изменились', failed: 'Не удалось сохранить' }
+const statusText: Record<AssistantActionView['status'], string> = { pending: 'Ждёт подтверждения', committed: 'Выполнено', rejected: 'Отклонено', expired: 'Срок подтверждения истёк', conflict: 'Данные изменились', failed: 'Не удалось сохранить' }
 const preview = computed(() => props.action.preview)
 const rows = computed(() => {
   const value = preview.value
@@ -40,6 +40,7 @@ const receiptText = computed(() => {
   if (!receipt) return ''
   const affected = Array.isArray(receipt.affectedEntities) ? receipt.affectedEntities as Array<Record<string, unknown>> : []
   if (props.action.type === 'create_place') return 'Создано место хранения' + (affected[0]?.id ? ' №' + affected[0].id : '')
+  if (props.action.type === 'create_photo_item') return 'Вещь сохранена'
   if (props.action.type === 'add_items') return 'Добавлено вещей: ' + affected.filter((entity) => entity.entity === 'item').length
   if (props.action.type === 'move_item') return 'Вещь перенесена в новое место хранения'
   if (props.action.type === 'update_place') return 'Сведения о месте хранения обновлены'
@@ -48,7 +49,8 @@ const receiptText = computed(() => {
 </script>
 
 <template>
-  <section class="assistant-action" :class="'assistant-action--' + action.status" :aria-label="'Изменение: ' + statusText[action.status]">
+  <PhotoItemPreview v-if="action.type === 'create_photo_item'" :action="action" :busy="busy" @decide="(actionId, decision) => emit('decide', actionId, decision)" />
+  <section v-else class="assistant-action" :class="'assistant-action--' + action.status" :aria-label="'Изменение: ' + statusText[action.status]">
     <div class="assistant-action__heading"><strong>{{ statusText[action.status] }}</strong><span>Изменение инвентаря</span></div>
     <dl v-if="rows.length" class="assistant-action__changes">
       <template v-for="(row, index) in rows" :key="index">

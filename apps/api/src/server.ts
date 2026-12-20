@@ -25,6 +25,7 @@ import { createAiAdmission } from './llm/admission.ts'
 import { createPhotoSearchRepository } from './photo-search/repository.ts'
 import { createPhotoSearchCleanup } from './photo-search/cleanup.ts'
 import { createPhotoSearchService } from './photo-search/service.ts'
+import { createPhotoActionService } from './photo-search/actions.ts'
 import { createInventoryLookup } from './llm/search-inventory.ts'
 
 const env = readEnv()
@@ -88,6 +89,15 @@ const photoSearchService = createPhotoSearchService({
   admission,
   assistant: { enabled: env.assistantEnabled && !!env.embeddingModel, repository },
 })
+const photoActions = createPhotoActionService({
+  db,
+  inventory,
+  searches: photoSearchRepository,
+  sourcePhotos: temporaryPhotos,
+  itemPhotos: photos,
+  assistantRepository: repository,
+  clock: { now: () => new Date().toISOString() },
+})
 let assistantWorker: ReturnType<typeof createAssistantWorker> | null = null
 let assistantDependencies = { enabled: false as boolean, repository, actions: createActionService({ db, inventory, repository, clock: { now: () => new Date().toISOString() } }) }
 
@@ -113,6 +123,7 @@ const app = createApp({
   photoWarningBytes: env.photoStorageWarningBytes,
   photoSearch: { repository: photoSearchRepository, photos: temporaryPhotos, cleanup: photoCleanup },
   photoSearchService,
+  photoActions,
   searchInventory,
   assistant: { ...assistantDependencies, admission },
   admission,

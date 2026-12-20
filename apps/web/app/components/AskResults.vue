@@ -26,6 +26,9 @@ const possibleMatches = computed(() => props.matches.filter((match) => match.con
       <ul v-if="match.items.length" class="item-list">
         <li v-for="item in match.items" :key="item.id">
           <strong>{{ item.name }}</strong><span v-if="item.details"> — {{ item.details }}</span>
+          <div v-if="item.photoIds?.length" class="item-photo-grid" aria-label="Фотографии вещи">
+            <ItemPhoto v-for="id in item.photoIds" :key="id" :item-id="item.id" :id="id" :alt="`Фото вещи «${item.name}»`" />
+          </div>
         </li>
       </ul>
     </article>
@@ -46,9 +49,18 @@ const possibleMatches = computed(() => props.matches.filter((match) => match.con
         <ul v-if="match.items.length" class="item-list">
           <li v-for="item in match.items" :key="item.id">
             <strong>{{ item.name }}</strong><span v-if="item.details"> — {{ item.details }}</span>
+            <div v-if="item.photoIds?.length" class="item-photo-grid" aria-label="Фотографии вещи">
+              <ItemPhoto v-for="id in item.photoIds" :key="id" :item-id="item.id" :id="id" :alt="`Фото вещи «${item.name}»`" />
+            </div>
           </li>
         </ul>
       </article>
     </section>
   </div>
 </template>
+
+<style scoped>
+.item-photo-grid { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
+.item-photo-grid :deep(.photo-frame) { width: 4.5rem; height: 4.5rem; margin: 0; }
+.item-photo-grid :deep(img) { width: 100%; height: 100%; object-fit: cover; border-radius: 0.55rem; }
+</style>

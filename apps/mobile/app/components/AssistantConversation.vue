@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { AssistantSessionState } from '@gde/api-client'
 import type { AssistantEvent } from '@gde/contracts'
-import type { ActionView } from '@gde/contracts'
+import type { AssistantActionView } from '@gde/contracts'
 const props = defineProps<{ state: AssistantSessionState; takePhoto?: (target: { photoIndex: number; photoCount: number; question: string }) => Promise<Blob | null>; restoredPhoto?: Blob | null; restoredQuestion?: string | null }>()
-const emit = defineEmits<{ send: [text: string]; sendPhotos: [text: string, photos: Blob[]]; selectPhotoCandidate: [turnId: string, candidateId: string]; photoConsumed: []; decide: [actionId: string, decision: 'confirm' | 'reject']; loadEarlier: []; retry: []; retryInterrupted: []; delete: [] }>()
+const emit = defineEmits<{ send: [text: string]; sendPhotos: [text: string, photos: Blob[]]; selectPhotoCandidate: [turnId: string, candidateId: string]; photoConsumed: []; decide: [actionId: string, decision: 'confirm' | 'reject']; loadEarlier: []; retry: []; refresh: []; retryInterrupted: []; delete: [] }>()
 const draft = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 const photos = shallowRef<Array<{ blob: Blob; url: string }>>([])
@@ -16,7 +16,7 @@ const interrupted = computed(() => {
   return !!notice?.turnId && lastUser?.turnId === notice.turnId
 })
 const actionEvents = computed(() => {
-  const latest = new Map<string, { event: AssistantEvent; action: ActionView }>()
+  const latest = new Map<string, { event: AssistantEvent; action: AssistantActionView }>()
   for (const event of props.state.events) if (event.part.type === 'action' && event.part.state) latest.set(event.part.actionId, { event, action: event.part.state })
   return latest
 })
@@ -111,7 +111,7 @@ onBeforeUnmount(() => photos.value.forEach(({ url }) => URL.revokeObjectURL(url)
       <button v-if="state.earlierCursor" class="assistant-button assistant-thread__earlier" type="button" :disabled="state.loadingEarlier" @click="emit('loadEarlier')">{{ state.loadingEarlier ? 'Загружаю…' : 'Показать более ранние сообщения' }}</button>
       <div v-if="state.loading && !state.events.length" class="empty-state" role="status">Загружаю диалог…</div>
       <template v-for="event in state.events" :key="event.id">
-        <AssistantMessage :event="event" :busy="busy" :selecting="state.selectingPhotoTurnId === event.turnId" @select-candidate="(turnId, candidateId) => emit('selectPhotoCandidate', turnId, candidateId)" />
+        <AssistantMessage :event="event" :busy="busy" :selecting="state.selectingPhotoTurnId === event.turnId" @select-candidate="(turnId, candidateId) => emit('selectPhotoCandidate', turnId, candidateId)" @photo-action-prepared="emit('refresh')" />
         <AssistantActionCard v-if="event.part.type === 'action' && actionEvents.get(event.part.actionId)?.event.id === event.id" :action="actionEvents.get(event.part.actionId)!.action" :busy="state.decidingActionId === event.part.actionId" @decide="forwardDecision" />
       </template>
       <AssistantActionCard v-if="state.pendingAction && !renderedActionIds.has(state.pendingAction.id)" :action="state.pendingAction" :busy="state.decidingActionId === state.pendingAction.id" @decide="forwardDecision" />

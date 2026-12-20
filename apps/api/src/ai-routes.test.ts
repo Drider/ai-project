@@ -124,7 +124,7 @@ describe('recognize and ask API routes', () => {
       matches: [{
         place: { id: place.id, name: 'Коробка RC', location: 'шкаф' },
         photoIds: [photoId],
-        items: [{ id: addedItem.id, placeId: place.id, name: 'Шестерня 18T', details: null }],
+        items: [{ id: addedItem.id, placeId: place.id, name: 'Шестерня 18T', details: null, photoIds: [] }],
         confidence: 'exact',
       }],
     })

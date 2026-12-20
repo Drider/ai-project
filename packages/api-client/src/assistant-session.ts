@@ -1,4 +1,4 @@
-import type { ActionView, AssistantEvent, ConversationPage, ConversationSummary, TurnView } from '@gde/contracts'
+import type { AssistantActionView, AssistantEvent, ConversationPage, ConversationSummary, TurnView } from '@gde/contracts'
 import type { ApiClient, ApiRequestError } from './index.ts'
 
 export interface AssistantSessionState {
@@ -6,7 +6,7 @@ export interface AssistantSessionState {
   events: AssistantEvent[]
   earlierCursor: string | null
   activeTurn: TurnView | null
-  pendingAction: ActionView | null
+  pendingAction: AssistantActionView | null
   loading: boolean
   loadingEarlier: boolean
   sending: boolean

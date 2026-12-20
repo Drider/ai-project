@@ -24,7 +24,7 @@ describe('SQLite online backup CLI', () => {
       INSERT INTO photo_search_attachments (search_id, photo_id, position) VALUES ('search', 'photo', 0);
     `)
     const summary = await createDatabaseBackup(sourcePath, join(directory, 'backups'))
-    expect(summary).toMatchObject({ integrity: 'ok', userVersion: 5, places: 1, items: 1, conversations: 1 })
+    expect(summary).toMatchObject({ integrity: 'ok', userVersion: 7, places: 1, items: 1, conversations: 1 })
     const restored = openDatabase(summary.path)
     try {
       expect(restored.prepare('SELECT * FROM photo_searches').all()).toEqual([])

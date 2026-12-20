@@ -1,7 +1,7 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { assistantPhotoMessageRequestId, assistantPhotoSelectionInput, decideActionInput, pageQuery, sendMessageInput } from '@gde/contracts'
+import { assistantPhotoItemActionInput, assistantPhotoMessageRequestId, assistantPhotoSelectionInput, decideActionInput, pageQuery, sendMessageInput } from '@gde/contracts'
 import type { ActionService } from '../assistant/actions.ts'
 import type { AssistantRepository } from '../assistant/repository.ts'
 import type { createAiAdmission } from '../llm/admission.ts'
@@ -10,6 +10,7 @@ import type { PhotoStorage } from '../photos.ts'
 import { bodyLimit } from 'hono/body-limit'
 import { detectImageType, MAX_PHOTO_BYTES } from '../photos.ts'
 import { PhotoSearchError, type createPhotoSearchService } from '../photo-search/service.ts'
+import { PhotoActionError, type PhotoActionService } from '../photo-search/actions.ts'
 
 type AiAdmission = ReturnType<typeof createAiAdmission>
 
@@ -20,6 +21,7 @@ export interface AssistantRouteDeps {
   admission?: AiAdmission
   photos?: PhotoStorage
   photoSearch?: ReturnType<typeof createPhotoSearchService>
+  photoActions?: PhotoActionService
   cleanupConversationPhotos?: () => Promise<void>
 }
 
@@ -191,19 +193,53 @@ export function createAssistantRoutes(deps: AssistantRouteDeps = { enabled: fals
     const conversationId = parseId(c.req.param('id'))
     const actionId = parseId(c.req.param('actionId'))
     if (!conversationId || !actionId) return c.json(notFound, 404)
-    const action = deps.actions!.get(conversationId, actionId)
+    const action = deps.actions!.get(conversationId, actionId) ?? deps.photoActions?.getPhotoAction(actionId, conversationId)
     return action ? c.json(action) : c.json(notFound, 404)
   })
   api.post('/assistant/conversations/:id/actions/:actionId/decision', zValidator('json', decideActionInput, (result, c) => {
     if (!result.success) return c.json(invalid, 400)
-  }), (c) => {
+  }), async (c) => {
     const conversationId = parseId(c.req.param('id'))
     const actionId = parseId(c.req.param('actionId'))
     if (!conversationId || !actionId) return c.json(notFound, 404)
     const { decision } = c.req.valid('json')
-    const action = deps.actions!.decide(conversationId, actionId, decision)
+    const action = deps.actions!.decide(conversationId, actionId, decision) ?? await deps.photoActions?.decidePhotoAction(actionId, decision, conversationId)
     return action ? c.json(action) : c.json(notFound, 404)
   })
 
+  api.post('/assistant/conversations/:id/photo-actions', zValidator('json', assistantPhotoItemActionInput, (result, c) => {
+    if (!result.success) return c.json(invalid, 400)
+  }), (c) => {
+    const conversationId = parseId(c.req.param('id'))
+    if (!conversationId || !deps.photoActions) return c.json(notFound, 404)
+    const { searchId, ...input } = c.req.valid('json')
+    try { return c.json(deps.photoActions.preparePhotoAction(searchId, input, conversationId)) }
+    catch (error) { return photoActionError(c, error) }
+  })
+  api.get('/assistant/conversations/:id/photo-actions/:actionId', (c) => {
+    const conversationId = parseId(c.req.param('id'))
+    const actionId = parseId(c.req.param('actionId'))
+    if (!conversationId || !actionId || !deps.photoActions) return c.json(notFound, 404)
+    const action = deps.photoActions.getPhotoAction(actionId, conversationId)
+    return action ? c.json(action) : c.json(notFound, 404)
+  })
+  api.post('/assistant/conversations/:id/photo-actions/:actionId/decision', zValidator('json', decideActionInput, (result, c) => {
+    if (!result.success) return c.json(invalid, 400)
+  }), async (c) => {
+    const conversationId = parseId(c.req.param('id'))
+    const actionId = parseId(c.req.param('actionId'))
+    if (!conversationId || !actionId || !deps.photoActions) return c.json(notFound, 404)
+    try {
+      const action = await deps.photoActions.decidePhotoAction(actionId, c.req.valid('json').decision, conversationId)
+      return action ? c.json(action) : c.json(notFound, 404)
+    } catch (error) { return photoActionError(c, error) }
+  })
+
   return api
+}
+
+function photoActionError(c: import('hono').Context, error: unknown) {
+  if (!(error instanceof PhotoActionError)) return c.json({ error: 'internal' as const, message: 'Не удалось подготовить изменение.' }, 500)
+  const status = error.code === 'photo_search_expired' ? 410 : error.code === 'not_found' ? 404 : error.code === 'idempotency_conflict' || error.code === 'pending_confirmation' ? 409 : 400
+  return c.json({ error: error.code, message: error.message }, status)
 }

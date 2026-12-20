@@ -37,6 +37,7 @@ export const item = z.object({
   placeId: id,
   name: z.string(),
   details: z.string().nullable(),
+  photoIds: z.array(id).optional(),
 })
 export type Item = z.infer<typeof item>
 

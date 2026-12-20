@@ -6,6 +6,7 @@ import type { Models } from './llm/models.ts'
 import type { PhotoStorage } from './photos.ts'
 import { createItemRoutes } from './routes/items.ts'
 import { createPhotoRoutes } from './routes/photos.ts'
+import { createItemPhotoRoutes } from './routes/item-photos.ts'
 import { createPlaceRoutes } from './routes/places.ts'
 import { createAskRoutes } from './routes/ask.ts'
 import { createStorageRoutes } from './routes/storage.ts'
@@ -18,6 +19,7 @@ import type { PhotoSearchRepository } from './photo-search/repository.ts'
 import { createPhotoSearchService } from './photo-search/service.ts'
 import type { createPhotoSearchService as PhotoSearchServiceFactory } from './photo-search/service.ts'
 import { createPhotoSearchRoutes } from './routes/photo-search.ts'
+import type { PhotoActionService } from './photo-search/actions.ts'
 
 type AiAdmission = ReturnType<typeof createAiAdmission>
 
@@ -34,6 +36,7 @@ export interface AppDeps {
   searchInventory?: ReturnType<typeof createInventoryLookup>
   photoSearch?: { repository: PhotoSearchRepository; photos: PhotoStorage; cleanup?: { run(): Promise<void> }; now?: () => number }
   photoSearchService?: ReturnType<typeof PhotoSearchServiceFactory>
+  photoActions?: PhotoActionService
 }
 
 export function createApp(deps: AppDeps) {
@@ -55,7 +58,8 @@ export function createApp(deps: AppDeps) {
       invalidToken: { message: unauthorized },
     }))
     .route('/', createPlaceRoutes(deps.store, deps.photos, deps.models, deps.admission))
-    .route('/', createItemRoutes(deps.store))
+    .route('/', createItemRoutes(deps.store, deps.photos))
+    .route('/', createItemPhotoRoutes(deps.store, deps.photos))
     .route('/', createPhotoRoutes(deps.store, deps.photos))
     .route('/', createStorageRoutes(deps.photos, deps.photoWarningBytes))
     .route('/', createAskRoutes(deps.store, searchInventory, deps.admission))
@@ -64,9 +68,10 @@ export function createApp(deps: AppDeps) {
       enabled: deps.assistant?.enabled ?? false,
       photos: deps.photoSearch?.photos,
       photoSearch,
+      photoActions: deps.photoActions,
       cleanupConversationPhotos: deps.photoSearch?.cleanup ? () => deps.photoSearch!.cleanup!.run() : undefined,
     }))
-    .route('/', createPhotoSearchRoutes(photoSearch, deps.admission))
+    .route('/', createPhotoSearchRoutes(photoSearch, deps.admission, deps.photoActions))
 
   return new Hono()
     .get('/metrics', (c) => {

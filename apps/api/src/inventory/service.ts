@@ -16,6 +16,8 @@ export interface InventoryService {
   apply(spec: ActionSpec): OperationResult
   deletePlace(id: number): string[] | null
   deleteItem(id: number): boolean
+  createItemWithPhotos(placeId: number, name: string, details: string | null, fileNames: string[]): number | null
+  deleteItemPhoto(itemId: number, photoId: number): string | null
   addPhoto(placeId: number, fileName: string): number | null
   deletePhoto(id: number): string | null
 }
@@ -87,7 +89,10 @@ export function createInventoryService(db: Database.Database, options: { onChang
     },
     deletePlace(id) {
       if (!place.get(id)) return null
-      const files = (db.prepare('SELECT file_name FROM photos WHERE place_id = ? ORDER BY id').all(id) as { file_name: string }[]).map((row) => row.file_name)
+      const files = [
+        ...(db.prepare('SELECT file_name FROM photos WHERE place_id = ? ORDER BY id').all(id) as { file_name: string }[]),
+        ...(db.prepare('SELECT item_photos.file_name FROM item_photos JOIN items ON items.id=item_photos.item_id WHERE items.place_id=? ORDER BY item_photos.id').all(id) as { file_name: string }[]),
+      ].map((row) => row.file_name)
       db.prepare('DELETE FROM places WHERE id = ?').run(id)
       notify([{ entity: 'place', id, deleted: true, affectedPlaceIds: [id] }])
       return files
@@ -99,6 +104,32 @@ export function createInventoryService(db: Database.Database, options: { onChang
       db.prepare("UPDATE places SET revision = revision + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(row.place_id)
       notify([{ entity: 'item', id, deleted: true, affectedPlaceIds: [row.place_id] }, { entity: 'place', id: row.place_id, deleted: false, affectedPlaceIds: [row.place_id] }])
       return true
+    },
+    createItemWithPhotos(placeId, name, details, fileNames) {
+      if (!place.get(placeId)) return null
+      const result = db.prepare('INSERT INTO items (place_id, name, details) VALUES (?, ?, ?)').run(placeId, name, details)
+      const itemId = Number(result.lastInsertRowid)
+      const attach = db.prepare('INSERT INTO item_photos (item_id, file_name) VALUES (?, ?)')
+      for (const fileName of fileNames) attach.run(itemId, fileName)
+      db.prepare("UPDATE places SET revision = revision + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(placeId)
+      notify([
+        { entity: 'item', id: itemId, deleted: false, affectedPlaceIds: [placeId] },
+        { entity: 'place', id: placeId, deleted: false, affectedPlaceIds: [placeId] },
+      ])
+      return itemId
+    },
+    deleteItemPhoto(itemId, photoId) {
+      const row = db.prepare('SELECT item_photos.file_name, items.place_id FROM item_photos JOIN items ON items.id=item_photos.item_id WHERE item_photos.id=? AND item_photos.item_id=?')
+        .get(photoId, itemId) as { file_name: string; place_id: number } | undefined
+      if (!row) return null
+      db.prepare('DELETE FROM item_photos WHERE id=?').run(photoId)
+      db.prepare('UPDATE items SET revision=revision+1 WHERE id=?').run(itemId)
+      db.prepare("UPDATE places SET revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id=?").run(row.place_id)
+      notify([
+        { entity: 'item', id: itemId, deleted: false, affectedPlaceIds: [row.place_id] },
+        { entity: 'place', id: row.place_id, deleted: false, affectedPlaceIds: [row.place_id] },
+      ])
+      return row.file_name
     },
     addPhoto(placeId, fileName) {
       if (!place.get(placeId)) return null

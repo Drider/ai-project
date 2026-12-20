@@ -173,6 +173,17 @@ async function deleteItem(itemId: number): Promise<void> {
   }
 }
 
+async function deleteItemPhoto(itemId: number, photoId: number): Promise<void> {
+  itemsError.value = ''
+  try {
+    await $api.deleteItemPhoto(itemId, photoId)
+    await loadPlace()
+    await storageWarning.value?.refresh()
+  } catch (error) {
+    itemsError.value = error instanceof ApiRequestError ? error.message : 'Не удалось удалить фото вещи.'
+  }
+}
+
 watch(restoredCapture, (captureResult) => {
   if (!captureResult || captureResult.placeId !== placeId.value) return
   pendingCapture.value = { placeId: captureResult.placeId, blob: captureResult.photo }
@@ -252,6 +263,7 @@ onBeforeUnmount(() => {
           <div v-for="item in items" :key="item.id" class="grid gap-2 border-b border-default pb-3 last:border-0">
             <div class="grid gap-1"><label :for="`item-name-${item.id}`" class="text-xs font-medium">Название</label><UInput :id="`item-name-${item.id}`" v-model="item.name" maxlength="200" /></div>
             <div class="grid gap-1"><label :for="`item-details-${item.id}`" class="text-xs font-medium">Детали</label><UInput :id="`item-details-${item.id}`" v-model="item.details" maxlength="300" /></div>
+            <div v-if="item.photoIds?.length" class="flex flex-wrap gap-2" aria-label="Сохранённые фото вещи"><div v-for="photoId in item.photoIds" :key="photoId" class="grid justify-items-start gap-1"><ItemPhoto :item-id="item.id" :id="photoId" :alt="`Фото вещи «${item.name}»`" /><UButton size="xs" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItemPhoto(item.id, photoId)">Удалить фото вещи</UButton></div></div>
             <div class="flex gap-2"><UButton size="sm" :loading="savingItemId === item.id" :disabled="savingItemId !== null" @click="saveItem(item)">Сохранить</UButton><UButton size="sm" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItem(item.id)">Удалить</UButton></div>
           </div>
         </div>

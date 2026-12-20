@@ -167,6 +167,17 @@ async function deleteItem(itemId: number): Promise<void> {
   }
 }
 
+async function deleteItemPhoto(itemId: number, photoId: number): Promise<void> {
+  itemsError.value = ''
+  try {
+    await $api.deleteItemPhoto(itemId, photoId)
+    await loadPlace()
+    await storageWarning.value?.refresh()
+  } catch (error) {
+    itemsError.value = error instanceof ApiRequestError ? error.message : 'Не удалось удалить фото вещи.'
+  }
+}
+
 async function deletePlace(): Promise<void> {
   if (!place.value) return
   const confirmed = window.confirm(`Удалить «${place.value.name}», вещи и фото? Вернуть их не получится.`)
@@ -287,6 +298,12 @@ onMounted(() => void loadPlace())
               <select :id="`item-place-${item.id}`" v-model.number="item.placeId" class="native-select">
                 <option v-for="option in places" :key="option.id" :value="option.id">{{ option.name }}</option>
               </select>
+            </div>
+            <div v-if="item.photoIds?.length" class="item-editor__photos" aria-label="Сохранённые фото вещи">
+              <div v-for="photoId in item.photoIds" :key="photoId">
+                <ItemPhoto :item-id="item.id" :id="photoId" :alt="`Фото вещи «${item.name}»`" />
+                <UButton size="xs" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItemPhoto(item.id, photoId)">Удалить фото вещи</UButton>
+              </div>
             </div>
             <div class="item-editor__actions">
               <UButton size="sm" :loading="savingItemId === item.id" :disabled="savingItemId !== null" @click="saveItem(item)">Сохранить</UButton>

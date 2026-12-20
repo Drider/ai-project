@@ -11,7 +11,7 @@ const photoSearchCandidate = z.object({ id: uuid, name: z.string(), details: z.s
 const photoSearchMatch = z.object({
   place: z.object({ id, name: z.string(), location: z.string() }).strict(),
   photoIds: z.array(id),
-  items: z.array(z.object({ id, placeId: id, name: z.string(), details: z.string().nullable() }).strict()),
+  items: z.array(z.object({ id, placeId: id, name: z.string(), details: z.string().nullable(), photoIds: z.array(id).optional() }).strict()),
   confidence: z.enum(['exact', 'possible']),
 }).strict()
 
@@ -82,6 +82,10 @@ export type CountResult = z.infer<typeof countResult>
 
 export const actionView = z.object({ id: uuid, conversationId: uuid, type: actionType, status: actionStatus, createdAt: z.string(), expiresAt: z.string(), preview: z.record(z.string(), z.unknown()), receipt: z.record(z.string(), z.unknown()).optional(), error: z.record(z.string(), z.unknown()).optional() })
 export type ActionView = z.infer<typeof actionView>
+export const photoItemActionView = z.object({ id: uuid, conversationId: uuid.optional(), type: z.literal('create_photo_item'), status: actionStatus, createdAt: z.string(), expiresAt: z.string(), preview: z.record(z.string(), z.unknown()), receipt: z.record(z.string(), z.unknown()).optional(), error: z.record(z.string(), z.unknown()).optional() })
+export type PhotoItemActionView = z.infer<typeof photoItemActionView>
+export const assistantActionView = z.union([actionView, photoItemActionView])
+export type AssistantActionView = z.infer<typeof assistantActionView>
 export const assistantReply = z.object({ kind: z.enum(['answer', 'clarification', 'unsupported']), text: z.string().trim().min(1).max(4000), sources: z.array(sourceRef) }).strict().superRefine((reply, context) => {
   if (reply.kind === 'unsupported' && reply.sources.length > 0) context.addIssue({ code: 'custom', message: 'Unsupported replies cannot cite inventory records.', path: ['sources'] })
 })
@@ -110,7 +114,7 @@ export const assistantEventPart = z.discriminatedUnion('type', [
   z.object({ type: z.literal('assistant_reply'), reply: assistantReply }),
   z.object({ type: z.literal('tool_call'), toolCallId: z.string(), name: toolName, input: z.unknown().optional() }),
   z.object({ type: z.literal('tool_result'), toolCallId: z.string(), outcome: toolOutcome }),
-  z.object({ type: z.literal('action'), actionId: uuid, state: actionView.optional() }),
+  z.object({ type: z.literal('action'), actionId: uuid, state: assistantActionView.optional() }),
   z.object({ type: z.literal('notice'), code: z.string(), text: z.string() }),
   z.object({
     type: z.literal('photo_search'),
@@ -128,7 +132,7 @@ export const assistantEventPart = z.discriminatedUnion('type', [
 export type AssistantEventPart = z.infer<typeof assistantEventPart>
 export const assistantEvent = z.object({ id: uuid, sequence: z.number().int().positive(), conversationId: uuid, turnId: uuid.optional(), createdAt: z.string(), part: assistantEventPart })
 export type AssistantEvent = z.infer<typeof assistantEvent>
-export const conversationPage = z.object({ conversation: conversationSummary, events: z.array(assistantEvent), nextCursor: z.string().nullable(), activeTurn: turnView.nullable(), pendingAction: actionView.nullable() })
+export const conversationPage = z.object({ conversation: conversationSummary, events: z.array(assistantEvent), nextCursor: z.string().nullable(), activeTurn: turnView.nullable(), pendingAction: assistantActionView.nullable() })
 export type ConversationPage = z.infer<typeof conversationPage>
 export const pageQuery = z.object({ cursor, limit: pageLimit })
 export const assistantApiErrorCode = z.enum(['assistant_disabled', 'conversation_busy', 'pending_confirmation', 'idempotency_conflict', 'action_conflict', 'action_expired', 'assistant_failed', 'turn_interrupted'])

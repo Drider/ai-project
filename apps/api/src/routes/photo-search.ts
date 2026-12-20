@@ -1,8 +1,9 @@
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { zValidator } from '@hono/zod-validator'
-import { photoSearchRequestId, photoSearchSelection } from '@gde/contracts'
+import { decideActionInput, photoItemActionInput, photoSearchRequestId, photoSearchSelection } from '@gde/contracts'
 import type { createAiAdmission } from '../llm/admission.ts'
+import { PhotoActionError, type PhotoActionService } from '../photo-search/actions.ts'
 import { detectImageType, MAX_PHOTO_BYTES } from '../photos.ts'
 import { PhotoSearchError, type createPhotoSearchService } from '../photo-search/service.ts'
 import { modelErrorResponse, requestLimitResponse } from './ai-errors.ts'
@@ -11,7 +12,7 @@ const invalidUpload = { error: 'invalid_request' as const, message: 'Выбер�
 const tooLarge = { error: 'too_large' as const, message: 'Файл превышает размер 10 МиБ.' }
 const MAX_PHOTO_SEARCH_REQUEST_BYTES = MAX_PHOTO_BYTES * 3 + 100 * 1024
 
-export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoSearchService>, admission?: ReturnType<typeof createAiAdmission>) {
+export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoSearchService>, admission?: ReturnType<typeof createAiAdmission>, photoActions?: PhotoActionService) {
   if (!service) return new Hono()
 
   function errorResponse(c: Context, error: unknown) {
@@ -24,6 +25,7 @@ export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoS
   return new Hono()
     .use('/photo-searches', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
     .use('/photo-searches/*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
+    .use('/photo-item-actions/*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
     .post('/photo-searches', bodyLimit({
       maxSize: MAX_PHOTO_SEARCH_REQUEST_BYTES,
       onError: (c) => c.json(tooLarge, 413),
@@ -70,4 +72,31 @@ export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoS
       try { return c.json(service.continueToConversation(c.req.param('id'))) }
       catch (error) { return errorResponse(c, error) }
     })
+    .post('/photo-searches/:id/photo-actions', zValidator('json', photoItemActionInput, (result, c) => {
+      if (!result.success) return c.json({ error: 'invalid_request' as const, message: 'Проверьте название, коробку и выбранные снимки.' }, 400)
+    }), (c) => {
+      if (!photoActions) return c.json({ error: 'internal' as const, message: 'Предпросмотр недоступен.' }, 503)
+      try { return c.json(photoActions.preparePhotoAction(c.req.param('id'), c.req.valid('json'))) }
+      catch (error) { return photoActionError(c, error) }
+    })
+    .get('/photo-item-actions/:actionId', (c) => {
+      if (!photoActions) return c.json({ error: 'not_found' as const, message: 'Предпросмотр не найден.' }, 404)
+      const action = photoActions.getPhotoAction(c.req.param('actionId'))
+      return action ? c.json(action) : c.json({ error: 'not_found' as const, message: 'Предпросмотр не найден.' }, 404)
+    })
+    .post('/photo-item-actions/:actionId/decision', zValidator('json', decideActionInput, (result, c) => {
+      if (!result.success) return c.json({ error: 'invalid_request' as const, message: 'Проверьте решение.' }, 400)
+    }), async (c) => {
+      if (!photoActions) return c.json({ error: 'not_found' as const, message: 'Предпросмотр не найден.' }, 404)
+      try {
+        const action = await photoActions.decidePhotoAction(c.req.param('actionId'), c.req.valid('json').decision)
+        return action ? c.json(action) : c.json({ error: 'not_found' as const, message: 'Предпросмотр не найден.' }, 404)
+      } catch (error) { return photoActionError(c, error) }
+    })
+}
+
+function photoActionError(c: Context, error: unknown) {
+  if (!(error instanceof PhotoActionError)) return c.json({ error: 'internal' as const, message: 'Не удалось подготовить изменение.' }, 500)
+  const status = error.code === 'photo_search_expired' ? 410 : error.code === 'not_found' ? 404 : error.code === 'idempotency_conflict' || error.code === 'pending_confirmation' ? 409 : 400
+  return c.json({ error: error.code, message: error.message }, status)
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MockLanguageModelV4 } from 'ai/test'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -9,6 +10,8 @@ import { openDatabase } from '../db.ts'
 import { createAiAdmission } from '../llm/admission.ts'
 import { createPhotoStorage } from '../photos.ts'
 import { createPhotoSearchRepository } from '../photo-search/repository.ts'
+import { createPhotoActionService } from '../photo-search/actions.ts'
+import { createInventoryService } from '../inventory/service.ts'
 import { createStore } from '../store.ts'
 
 const token = 'photo-search-test-token'
@@ -58,9 +61,18 @@ function setup(description: unknown, foundItem = 'Аккумулятор GP', as
   const vision = modelReturning(description)
   const text = modelReturning({ matches: [{ placeId: place.id, itemIds: [inventoryItem!.id], confidence: 'exact' }] })
   const photoSearch = { repository: createPhotoSearchRepository(db), photos: createPhotoStorage(join(dir, 'temporary')), now: () => now }
+  const photos = createPhotoStorage(join(dir, 'inventory'))
+  const photoActions = createPhotoActionService({
+    db,
+    inventory: createInventoryService(db),
+    searches: photoSearch.repository,
+    sourcePhotos: photoSearch.photos,
+    itemPhotos: photos,
+    clock: { now: () => new Date(now).toISOString() },
+  })
   const opts = {
     store, models: { vision, text, ...(assistant ? { assistant } : {}) }, token, corsOrigins: [], gitSha: 'test', photoWarningBytes: 1000,
-    photos: createPhotoStorage(join(dir, 'inventory')), admission: createAiAdmission(db, { userRequestLimit: 2 }), photoSearch,
+    photos, admission: createAiAdmission(db, { userRequestLimit: 2 }), photoSearch, photoActions,
   }
   const app = createApp(opts)
 
@@ -181,5 +193,37 @@ describe('photo search routes', () => {
     expect((await app.request(photoPath, { headers: auth })).status).toBe(410)
     expect((await app.request(path, { headers: auth })).status).toBe(410)
     expect((await upload()).status).toBe(410)
+  })
+
+  it('подтверждает новую вещь через API и закрепляет только выбранное фото', async () => {
+    const { app, upload, place, store } = setup({ candidates: [gp], primaryIndex: 0 })
+    const search = await view(await upload('save-item'))
+    const preparedResponse = await app.request(`/api/photo-searches/${search.id}/photo-actions`, {
+      method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: randomUUID(), candidateId: search.selectedId, placeId: place.id,
+        name: 'GP ReENERGY 1000', details: 'Новый аккумулятор', photoIds: [search.photoIds[0]],
+      }),
+    })
+    expect(preparedResponse.status, await preparedResponse.clone().text()).toBe(200)
+    expect(preparedResponse.headers.get('cache-control')).toBe('no-store')
+    const prepared = await preparedResponse.json() as { id: string; status: string }
+    expect(prepared.status).toBe('pending')
+
+    const confirmedResponse = await app.request(`/api/photo-item-actions/${prepared.id}/decision`, {
+      method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ decision: 'confirm' }),
+    })
+    expect(confirmedResponse.status).toBe(200)
+    const confirmed = await confirmedResponse.json() as { status: string; receipt?: { itemId: number; photoIds: number[] } }
+    expect(confirmed).toMatchObject({ status: 'committed', receipt: { itemId: expect.any(Number), photoIds: [expect.any(Number)] } })
+    expect(store.getPlace(place.id)?.items.at(-1)).toMatchObject({ name: 'GP ReENERGY 1000', photoIds: confirmed.receipt?.photoIds })
+    const loaded = await app.request(`/api/items/${confirmed.receipt?.itemId}/photos/${confirmed.receipt?.photoIds[0]}/file`, { headers: auth })
+    expect(loaded.status).toBe(200)
+    expect(new Uint8Array(await loaded.arrayBuffer())).toEqual(jpeg)
+
+    const replay = await app.request(`/api/photo-item-actions/${prepared.id}`, { headers: auth })
+    expect(replay.status).toBe(200)
+    expect(replay.headers.get('cache-control')).toBe('no-store')
+    expect(await replay.json()).toEqual(confirmed)
   })
 })

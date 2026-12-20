@@ -28,6 +28,9 @@ export interface Store {
   addPhoto(placeId: number, fileName: string): number | null
   getPhotoFile(id: number): string | null
   getPlacePhotoFiles(placeId: number, photoIds: number[]): string[] | null
+  getItemPhotoFiles(itemId: number, photoIds?: number[]): string[] | null
+  getItemPhotoFile(itemId: number, photoId: number): string | null
+  deleteItemPhoto(itemId: number, photoId: number): string | null
   deletePhoto(id: number): string | null
   addItems(placeId: number, items: ItemInput[]): Item[] | null
   updateItem(id: number, patch: ItemPatch): Item | null
@@ -55,10 +58,6 @@ interface PhotoRow {
   file_name: string
 }
 
-function toItem(row: ItemRow): Item {
-  return { id: row.id, placeId: row.place_id, name: row.name, details: row.details }
-}
-
 export function createStore(db: Database.Database, onChanged?: (changes: InventoryChange[]) => void): Store {
   const defaultIndex = onChanged ? null : createRagIndexStore(db)
   const inventoryService = createInventoryService(db, { onChanged: onChanged ?? defaultIndex!.syncChanges })
@@ -66,6 +65,11 @@ export function createStore(db: Database.Database, onChanged?: (changes: Invento
   const getPlaceRow = db.prepare('SELECT id, name, location, hint FROM places WHERE id = ?')
   const getItems = db.prepare('SELECT id, place_id, name, details FROM items WHERE place_id = ? ORDER BY id')
   const getPhotoIds = db.prepare('SELECT id FROM photos WHERE place_id = ? ORDER BY id')
+  const getItemPhotoIds = db.prepare('SELECT id FROM item_photos WHERE item_id = ? ORDER BY id')
+
+  function toItem(row: ItemRow): Item {
+    return { id: row.id, placeId: row.place_id, name: row.name, details: row.details, photoIds: (getItemPhotoIds.all(row.id) as { id: number }[]).map(({ id }) => id) }
+  }
 
   function getPlace(id: number): PlaceDetails | null {
     const row = getPlaceRow.get(id) as PlaceRow | undefined
@@ -139,6 +143,25 @@ export function createStore(db: Database.Database, onChanged?: (changes: Invento
       return photoIds.map((id) => names.get(id)!)
     },
 
+    getItemPhotoFiles(itemId, photoIds) {
+      if (!db.prepare('SELECT 1 FROM items WHERE id=?').get(itemId)) return null
+      const rows = photoIds === undefined
+        ? db.prepare('SELECT id, file_name FROM item_photos WHERE item_id=? ORDER BY id').all(itemId) as { id: number; file_name: string }[]
+        : photoIds.length === 0 ? [] : db.prepare(`SELECT id, file_name FROM item_photos WHERE item_id=? AND id IN (${photoIds.map(() => '?').join(', ')})`).all(itemId, ...photoIds) as { id: number; file_name: string }[]
+      const names = new Map(rows.map(({ id, file_name }) => [id, file_name]))
+      if (photoIds && (new Set(photoIds).size !== names.size || photoIds.some((id) => !names.has(id)))) return null
+      return photoIds ? photoIds.map((id) => names.get(id)!) : rows.map(({ file_name }) => file_name)
+    },
+
+    getItemPhotoFile(itemId, photoId) {
+      const row = db.prepare('SELECT file_name FROM item_photos WHERE item_id=? AND id=?').get(itemId, photoId) as { file_name: string } | undefined
+      return row?.file_name ?? null
+    },
+
+    deleteItemPhoto(itemId, photoId) {
+      return db.transaction(() => inventoryService.deleteItemPhoto(itemId, photoId))()
+    },
+
     deletePhoto(id) {
       return db.transaction(() => inventoryService.deletePhoto(id))()
     },
@@ -150,7 +173,8 @@ export function createStore(db: Database.Database, onChanged?: (changes: Invento
     },
 
     updateItem(id, patch) {
-      return db.transaction(() => inventoryService.updateItem(id, patch))()
+      const changed = db.transaction(() => inventoryService.updateItem(id, patch))()
+      return changed ? getItem(id) : null
     },
 
     deleteItem(id) {

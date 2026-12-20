@@ -16,15 +16,17 @@ import type {
   ConversationPage,
   ConversationSummary,
   TurnView,
-  ActionView,
+  AssistantActionView,
+  PhotoItemActionView,
   AssistantStatus,
   SendMessageInput,
   AssistantPhotoSelectionInput,
   PhotoSearchSelection,
   PhotoSearchView,
   PhotoSearchContinueResult,
+  PhotoItemActionInput,
 } from '@gde/contracts'
-import { actionView, assistantStatus, conversationListPage, conversationPage, conversationSummary, photoSearchContinueResult, photoSearchView, turnView } from '@gde/contracts'
+import { assistantActionView, assistantStatus, conversationListPage, conversationPage, conversationSummary, photoItemActionView, photoSearchContinueResult, photoSearchView, turnView } from '@gde/contracts'
 import type { AppType } from '@gde/api/app'
 
 export { removeItemById, replaceItemById } from './item-state.ts'
@@ -79,8 +81,13 @@ export interface ApiClient {
   sendPhotoMessage(id: string, input: { clientRequestId: string; text: string; photos: Blob[] }): Promise<TurnView>
   selectAssistantPhotoCandidate(id: string, sourceTurnId: string, input: AssistantPhotoSelectionInput): Promise<TurnView>
   getTurn(conversationId: string, turnId: string): Promise<TurnView>
-  getAction(conversationId: string, actionId: string): Promise<ActionView>
-  decideAction(conversationId: string, actionId: string, decision: 'confirm' | 'reject'): Promise<ActionView>
+  getAction(conversationId: string, actionId: string): Promise<AssistantActionView>
+  decideAction(conversationId: string, actionId: string, decision: 'confirm' | 'reject'): Promise<AssistantActionView>
+  preparePhotoItemAction(searchId: string, input: PhotoItemActionInput, conversationId?: string): Promise<PhotoItemActionView>
+  decidePhotoItemAction(actionId: string, decision: 'confirm' | 'reject', conversationId?: string): Promise<PhotoItemActionView>
+  getPhotoItemAction(actionId: string, conversationId?: string): Promise<PhotoItemActionView>
+  loadItemPhoto(itemId: number, photoId: number): Promise<Blob>
+  deleteItemPhoto(itemId: number, photoId: number): Promise<void>
 }
 
 export function createApiClient(options: ApiClientOptions): ApiClient {
@@ -258,10 +265,36 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
     getTurn: (conversationId, turnId) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}`), turnView),
 
-    getAction: (conversationId, actionId) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/actions/${encodeURIComponent(actionId)}`), actionView),
+    getAction: (conversationId, actionId) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/actions/${encodeURIComponent(actionId)}`), assistantActionView),
 
     decideAction: (conversationId, actionId, decision) => validated(() => authorizedFetch(`${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/actions/${encodeURIComponent(actionId)}/decision`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision }),
-    }), actionView),
+    }), assistantActionView),
+
+    preparePhotoItemAction(searchId, input, conversationId) {
+      const path = conversationId
+        ? `${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/photo-actions`
+        : `${baseUrl}/api/photo-searches/${encodeURIComponent(searchId)}/photo-actions`
+      const body = conversationId ? { ...input, searchId } : input
+      return validated(() => authorizedFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store' }), photoItemActionView)
+    },
+
+    decidePhotoItemAction(actionId, decision, conversationId) {
+      const path = conversationId
+        ? `${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/photo-actions/${encodeURIComponent(actionId)}/decision`
+        : `${baseUrl}/api/photo-item-actions/${encodeURIComponent(actionId)}/decision`
+      return validated(() => authorizedFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision }), cache: 'no-store' }), photoItemActionView)
+    },
+
+    getPhotoItemAction(actionId, conversationId) {
+      const path = conversationId
+        ? `${baseUrl}/api/assistant/conversations/${encodeURIComponent(conversationId)}/photo-actions/${encodeURIComponent(actionId)}`
+        : `${baseUrl}/api/photo-item-actions/${encodeURIComponent(actionId)}`
+      return validated(() => authorizedFetch(path, { cache: 'no-store' }), photoItemActionView)
+    },
+
+    loadItemPhoto: (itemId, photoId) => blob(() => authorizedFetch(`${baseUrl}/api/items/${itemId}/photos/${photoId}/file`)),
+
+    deleteItemPhoto: (itemId, photoId) => empty(() => authorizedFetch(`${baseUrl}/api/items/${itemId}/photos/${photoId}`, { method: 'DELETE' })),
   }
 }
