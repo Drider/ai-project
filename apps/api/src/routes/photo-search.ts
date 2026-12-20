@@ -97,6 +97,6 @@ export function createPhotoSearchRoutes(service?: ReturnType<typeof createPhotoS
 
 function photoActionError(c: Context, error: unknown) {
   if (!(error instanceof PhotoActionError)) return c.json({ error: 'internal' as const, message: 'Не удалось подготовить изменение.' }, 500)
-  const status = error.code === 'photo_search_expired' ? 410 : error.code === 'not_found' ? 404 : error.code === 'idempotency_conflict' || error.code === 'pending_confirmation' ? 409 : 400
+  const status = error.code === 'photo_search_expired' ? 410 : error.code === 'not_found' ? 404 : error.code === 'idempotency_conflict' || error.code === 'pending_confirmation' || error.code === 'conversation_busy' ? 409 : 400
   return c.json({ error: error.code, message: error.message }, status)
 }

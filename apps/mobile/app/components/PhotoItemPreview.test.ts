@@ -55,4 +55,63 @@ describe('PhotoItemPreview', () => {
     expect(wrapper.text()).toContain('Каталог изменится только после подтверждения.')
     wrapper.unmount()
   })
+
+  it('shows only the chat session confirmation after preparing a local preview', async () => {
+    const wrapper = await mountSuspended(PhotoItemPreview, {
+      props: {
+        searchId, conversationId: 'conversation-1',
+        candidate: { id: candidateId, name: 'Приёмник', details: 'P10F', photoIndexes: [0] },
+        photoIds: [photoIds[0]!],
+      },
+    })
+    await flushPromises()
+    await wrapper.get('select').setValue('8')
+    await wrapper.get('button.photo-item-preview__primary').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Предпросмотр добавлен в диалог')
+    expect(wrapper.text()).not.toContain('Каталог изменится только после подтверждения.')
+    expect(wrapper.emitted('prepared')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('lets a conflicted action retry with its previous name, details, and selected photo', async () => {
+    const { $api } = useNuxtApp()
+    vi.spyOn($api, 'getPhotoSearch').mockResolvedValue({ photoIds, candidates: [], selectedId: null } as never)
+    const action = pendingAction()
+    action.status = 'conflict'
+    action.error = { code: 'action_conflict', message: 'Коробка изменилась.' }
+    action.preview = {
+      ...action.preview,
+      candidate: { id: candidateId, name: 'Приёмник', details: 'P10F', photoIndexes: [0, 1] },
+      photoIds: [photoIds[1]],
+    }
+    const wrapper = await mountSuspended(PhotoItemPreview, { props: { action } })
+    await flushPromises()
+    await wrapper.get('button.photo-item-preview__primary').trigger('click')
+    await flushPromises()
+
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('Приёмник')
+    expect((wrapper.findAll('input[type="checkbox"]')[1]!.element as HTMLInputElement).checked).toBe(true)
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('P10F')
+    expect((wrapper.get('select').element as HTMLSelectElement).value).toBe('8')
+    wrapper.unmount()
+  })
+
+  it('shows a failed decision request on the prepared action card', async () => {
+    const { $api } = useNuxtApp()
+    vi.spyOn($api, 'decidePhotoItemAction').mockRejectedValue(new Error('offline'))
+    const wrapper = await mountSuspended(PhotoItemPreview, {
+      props: { searchId, candidate: { id: candidateId, name: 'Приёмник', details: 'P10F', photoIndexes: [0] }, photoIds: [photoIds[0]!] },
+    })
+    await flushPromises()
+    await wrapper.get('select').setValue('8')
+    await wrapper.get('button.photo-item-preview__primary').trigger('click')
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('Не удалось сохранить решение')
+    wrapper.unmount()
+  })
 })

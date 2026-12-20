@@ -399,6 +399,7 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         db.prepare("UPDATE assistant_actions SET status='expired', updated_at=? WHERE conversation_id=? AND status='pending' AND expires_at<=?").run(now, id, now)
         if (db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' LIMIT 1").get(id)) return 'pending_confirmation'
         if (getPendingPhotoAction(id)) return 'pending_confirmation'
+        db.prepare('DELETE FROM photo_item_actions WHERE conversation_id=?').run(id)
         db.prepare('DELETE FROM photo_searches WHERE continued_conversation_id=?').run(id)
         db.prepare('DELETE FROM assistant_conversations WHERE id=?').run(id)
         return 'deleted'

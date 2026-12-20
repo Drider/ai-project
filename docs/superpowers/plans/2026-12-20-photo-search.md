@@ -81,7 +81,7 @@
 - Web и Mobile поддерживают галерею и камеру в чате, создание новой вещи с главной и в чате, выбор коробки и от нуля до трёх отдельных фото вещи. Создание в чате использует карточку подтверждения и блокирует новые сообщения до решения. Android camera recovery сохраняет ID диалога, вопрос и состояние выбранных фото.
 - `GET /api/items/:itemId/photos/:photoId/file` и `DELETE /api/items/:itemId/photos/:photoId` управляют фото вещи. Перенос вещи сохраняет её фото; удаление вещи или коробки очищает фото вещи, не затрагивая снимки коробки. Квитанция подтверждения идемпотентна. Выбранные фото вещи остаются доступны после истечения поиска и удаления диалога.
 - Основные точки кода этапа 5: API — `apps/api/src/photo-search/actions.ts`, `apps/api/src/routes/{photo-search,assistant,item-photos}.ts`, `apps/api/src/migrations/007-item-photos.ts`; контракты и клиент — `packages/contracts/src/{assistant,photo-search,index}.ts`, `packages/api-client/src/index.ts`; интерфейс — `apps/{web,mobile}/app/components/{PhotoItemPreview,PhotoSearch,AssistantActionCard,AssistantMessage,AskResults}.vue` и `pages/places/[id].vue`.
-- Автоматическая проверка этапа 5: `pnpm test` — 371 тест во всех пакетах; `pnpm typecheck`, `pnpm --filter @gde/api build`, генерация Web и Mobile и `git diff --check` прошли. Тесты покрывают создание из главной и чата, отмену, повторы, истечение, удаление коробки и диалога, перенос вещи и раздельное удаление фото.
+- Автоматическая проверка этапа 5: `pnpm test` — 383 теста во всех пакетах; `pnpm typecheck`, `pnpm --filter @gde/api build`, генерация Web и Mobile и `git diff --check` прошли. Тесты покрывают создание из главной и чата, отмену, повторы, истечение, удаление коробки и диалога, перенос вещи и раздельное удаление фото.
 - Ручное демо ещё не запускалось. Пользователь попросил провести его в самом конце, после реализации этапа 6.
 
 **Следующая задача — этап 6, дополнение существующей записи.** Расширить подготовку фото-действий для изменения вещи, сохраняя пользовательские заметки и прежние фото. Проверять ревизии вещи и коробки, исключать повторное прикрепление фото и просить подтверждение после конфликта. После автоматических проверок провести общее демо этапов 5–6 в самом конце.
@@ -159,7 +159,7 @@
 
 ## Этап 5. Добавление новой вещи с выбранными фото
 
-**Файлы.** Создать `apps/api/src/migrations/007-item-photos.ts`, `apps/api/src/photo-search/actions.ts`, `apps/api/src/routes/item-photos.ts`. Изменить `apps/api/src/{db,app,store}.ts`, `inventory/service.ts`, `assistant/actions.ts`, `routes/photo-search.ts`, общие контракты и API-клиент. В обоих клиентах создать `components/PhotoItemPreview.vue` и обновить `components/{PhotoSearch,AssistantActionCard,AskResults}.vue`, `pages/places/[id].vue`.
+**Файлы.** Создать `apps/api/src/migrations/007-item-photos.ts`, `apps/api/src/photo-search/actions.ts`, `apps/api/src/routes/item-photos.ts`. Изменить `apps/api/src/{db,app,store}.ts`, `inventory/service.ts`, `assistant/actions.ts`, `routes/photo-search.ts`, общие контракты и API-клиент. В обоих клиентах создать `components/PhotoItemPreview.vue` и обновить `components/{PhotoSearch,AssistantActionCard,AskResults}.vue`, `pages/places/[id].vue`. Последующая проверка ревью добавила очередь повторного удаления файлов и синхронизировала backup и smoke с актуальной схемой.
 
 **Интерфейс.** Черновик `{mode:'create', candidateId, placeId, name, details, photoIds}`. Доступные снимки определяются сервером. Общие операции `preparePhotoAction` и `decidePhotoAction` используют предварительный просмотр, ревизии и квитанцию. В чате переиспользовать механизм подтверждения действий. Для главной привязать черновик к поиску без скрытого диалога.
 
@@ -168,7 +168,7 @@
 - [x] Предлагать «Добавить предмет» при пустой выдаче и при совпадениях. Показать возможный дубль, дать выбрать коробку, изменить название и детали, отметить от нуля до трёх снимков. Не прикреплять общий план автоматически. Показать, что выбранные фото останутся в карточке вещи после удаления диалога.
 - [x] По подтверждению в одной транзакции проверить ревизию коробки и срок, создать вещь, закрепить выбранные файлы и обновить индекс через существующий механизм изменений каталога. Повтор возвращает ту же квитанцию. Отмена не меняет каталог.
 - [x] Проверить фото вещи после истечения поиска и удаления чата, перенос между коробками, удаление отдельных снимков и сохранность общего снимка коробки.
-- [x] Пройти `pnpm typecheck`, `pnpm test`, `pnpm --filter @gde/api build`, генерацию Web и Mobile и `git diff --check`; сохранить этап коммитом `feat: save a new inventory item with selected photos`.
+- [x] Пройти `pnpm typecheck`, `pnpm test` (383 теста), `pnpm --filter @gde/api build`, генерацию Web и Mobile и `git diff --check`; сохранить этап коммитом `feat: save a new inventory item with selected photos`. Проверка ревью также закрыла сценарии backup диалога с фото, двух подтверждений и восстановления файлов после сбоя удаления.
 
 **Демонстрация.** Из пустой выдачи создать предмет, выбрав только крупный план. Переместить вещь, удалить исходный диалог и показать сохранённое фото в новой коробке. Повторить создание с главной без перехода в чат.
 

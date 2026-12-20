@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ApiRequestError, replaceItemById, selectRecentPhotoIds } from '@gde/api-client'
+import { ApiRequestError, removePhotoFromItemById, replaceItemById, selectRecentPhotoIds } from '@gde/api-client'
 import type { Item, ItemInput, PlaceDetails } from '@gde/contracts'
 import { takePhoto } from '../../utils/camera'
 import { uploadPendingPhoto as uploadPendingPhotoState } from '../../utils/pending-photo'
@@ -177,7 +177,8 @@ async function deleteItemPhoto(itemId: number, photoId: number): Promise<void> {
   itemsError.value = ''
   try {
     await $api.deleteItemPhoto(itemId, photoId)
-    await loadPlace()
+    if (place.value) place.value.items = removePhotoFromItemById(place.value.items, itemId, photoId)
+    items.value = removePhotoFromItemById(items.value, itemId, photoId)
     await storageWarning.value?.refresh()
   } catch (error) {
     itemsError.value = error instanceof ApiRequestError ? error.message : 'Не удалось удалить фото вещи.'

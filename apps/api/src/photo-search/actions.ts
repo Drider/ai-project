@@ -30,8 +30,8 @@ interface ActionRow {
 }
 
 export class PhotoActionError extends Error {
-  readonly code: 'not_found' | 'photo_search_expired' | 'invalid_request' | 'idempotency_conflict' | 'pending_confirmation'
-  constructor(code: 'not_found' | 'photo_search_expired' | 'invalid_request' | 'idempotency_conflict' | 'pending_confirmation', message: string) {
+  readonly code: 'not_found' | 'photo_search_expired' | 'invalid_request' | 'idempotency_conflict' | 'pending_confirmation' | 'conversation_busy'
+  constructor(code: 'not_found' | 'photo_search_expired' | 'invalid_request' | 'idempotency_conflict' | 'pending_confirmation' | 'conversation_busy', message: string) {
     super(message)
     this.code = code
   }
@@ -154,15 +154,10 @@ export function createPhotoActionService(options: {
       const now = clock.now()
       const expiresAt = Math.min(Date.parse(now) + ACTION_TTL_MS, conversationId ? Number.POSITIVE_INFINITY : search.expiresAt)
       if (expiresAt <= Date.parse(now)) throw new PhotoActionError('photo_search_expired', 'Срок поиска истёк. Загрузите снимок ещё раз.')
-      if (conversationId) {
-        const existingAction = db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' UNION ALL SELECT 1 FROM photo_item_actions WHERE conversation_id=? AND status='pending' LIMIT 1")
-          .get(conversationId, conversationId)
-        if (existingAction) throw new PhotoActionError('pending_confirmation', 'Сначала подтвердите или отклоните подготовленное изменение.')
-      }
       const preview = {
         operation: 'create_photo_item',
         searchId,
-        candidate: { id: candidate.id, name: candidate.name, details: candidate.details },
+        candidate: { id: candidate.id, name: candidate.name, details: candidate.details, photoIndexes: candidate.photoIndexes },
         place: { id: place.id, name: place.name, location: place.location },
         name: input.name,
         details: input.details,
@@ -170,23 +165,31 @@ export function createPhotoActionService(options: {
       }
       const id = randomUUID()
       const createdAt = now
-      try {
+      return db.transaction(() => {
+        const raced = selectByRequest.get(input.clientRequestId) as ActionRow | undefined
+        if (raced) {
+          if (raced.request_digest !== requestDigest) throw new PhotoActionError('idempotency_conflict', 'Идентификатор запроса уже использован для другого изменения.')
+          return view(raced)
+        }
+        if (conversationId) {
+          if (db.prepare("SELECT 1 FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(conversationId)) {
+            throw new PhotoActionError('conversation_busy', 'Дождитесь завершения текущего запроса в диалоге.')
+          }
+          const existingAction = db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' AND expires_at>? UNION ALL SELECT 1 FROM photo_item_actions WHERE conversation_id=? AND status='pending' AND expires_at>? LIMIT 1")
+            .get(conversationId, now, conversationId, now)
+          if (existingAction) throw new PhotoActionError('pending_confirmation', 'Сначала подтвердите или отклоните подготовленное изменение.')
+        }
         db.prepare(`INSERT INTO photo_item_actions (id, client_request_id, request_digest, search_id, conversation_id,
           candidate_id, place_id, place_revision, name, details, photo_ids_json, preview_json, status, expires_at, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`)
           .run(id, input.clientRequestId, requestDigest, searchId, conversationId ?? null, candidate.id, place.id, place.revision,
             input.name, input.details, stableJson(input.photoIds), stableJson(preview), new Date(expiresAt).toISOString(), createdAt, createdAt)
-      } catch (error) {
-        const raced = selectByRequest.get(input.clientRequestId) as ActionRow | undefined
-        if (!raced) throw error
-        if (raced.request_digest !== requestDigest) throw new PhotoActionError('idempotency_conflict', 'Идентификатор запроса уже использован для другого изменения.')
-        return view(raced)
-      }
-      const prepared = view(row(id)!)
-      if (conversationId && assistantRepository?.conversationExists(conversationId)) {
-        assistantRepository.appendConversationEvent(conversationId, { type: 'action', actionId: prepared.id, state: prepared })
-      }
-      return prepared
+        const prepared = view(row(id)!)
+        if (conversationId && assistantRepository?.conversationExists(conversationId)) {
+          assistantRepository.appendConversationEvent(conversationId, { type: 'action', actionId: prepared.id, state: prepared })
+        }
+        return prepared
+      }).immediate()
     },
 
     getPhotoAction(actionId: string, conversationId?: string, searchId?: string): PhotoItemActionView | null {
@@ -219,8 +222,23 @@ export function createPhotoActionService(options: {
       if (selectedIds.some((id) => !files.has(id))) return terminalForExpiry(initial)
       const loaded = await Promise.all(selectedIds.map(async (id) => sourcePhotos.read(files.get(id)!)))
       const savedNames: string[] = []
+      async function discardUnownedFiles(fileNames: string[]) {
+        for (const fileName of fileNames) {
+          const owned = db.prepare('SELECT 1 FROM photos WHERE file_name=? UNION ALL SELECT 1 FROM item_photos WHERE file_name=? LIMIT 1').get(fileName, fileName)
+          if (!owned) db.prepare('INSERT OR IGNORE INTO photo_file_deletions (file_name) VALUES (?)').run(fileName)
+        }
+        await Promise.all(fileNames.map(async (fileName) => {
+          const owned = db.prepare('SELECT 1 FROM photos WHERE file_name=? UNION ALL SELECT 1 FROM item_photos WHERE file_name=? LIMIT 1').get(fileName, fileName)
+          if (owned) return
+          try {
+            await itemPhotos.remove(fileName)
+            db.prepare('DELETE FROM photo_file_deletions WHERE file_name=? AND NOT EXISTS (SELECT 1 FROM photos WHERE file_name=?) AND NOT EXISTS (SELECT 1 FROM item_photos WHERE file_name=?)').run(fileName, fileName, fileName)
+          } catch { /* queued for the permanent photo cleanup worker */ }
+        }))
+      }
       try {
         for (const photo of loaded) savedNames.push(await itemPhotos.save(photo.data, photo.mediaType))
+        let committedHere = false
         const result = db.transaction((): PhotoItemActionView | null => {
           const current = row(actionId)
           if (!current) return null
@@ -239,12 +257,13 @@ export function createPhotoActionService(options: {
             })
           }
           const photoIds = db.prepare('SELECT id FROM item_photos WHERE item_id=? ORDER BY id').all(itemId).map((photo) => Number((photo as { id: number }).id))
+          committedHere = true
           return finalize(current, 'committed', { itemId, photoIds }, null)
         }).immediate()
-        if (!result || result.status !== 'committed') await Promise.all(savedNames.map((fileName) => itemPhotos.remove(fileName).catch(() => undefined)))
+        if (!committedHere) await discardUnownedFiles(savedNames)
         return result
       } catch (error) {
-        await Promise.all(savedNames.map((fileName) => itemPhotos.remove(fileName).catch(() => undefined)))
+        await discardUnownedFiles(savedNames)
         throw error
       }
     },

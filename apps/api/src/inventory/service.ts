@@ -29,6 +29,12 @@ export function createInventoryService(db: Database.Database, options: { onChang
   const place = db.prepare('SELECT id, name, location, hint, revision FROM places WHERE id = ?')
   const item = db.prepare('SELECT id, place_id, name, details, revision FROM items WHERE id = ?')
   const notify = (changes: InventoryChange[]) => options.onChanged?.(changes)
+  const queuePhotoDeletionIfUnowned = (fileNames: string[]) => {
+    for (const fileName of fileNames) {
+      const owner = db.prepare('SELECT 1 FROM photos WHERE file_name=? UNION ALL SELECT 1 FROM item_photos WHERE file_name=? LIMIT 1').get(fileName, fileName)
+      if (!owner) db.prepare('INSERT OR IGNORE INTO photo_file_deletions (file_name) VALUES (?)').run(fileName)
+    }
+  }
   const snapshot = (spec: ActionSpec): DependencyRevision[] => {
     switch (spec.type) {
       case 'create_place': return []
@@ -94,13 +100,16 @@ export function createInventoryService(db: Database.Database, options: { onChang
         ...(db.prepare('SELECT item_photos.file_name FROM item_photos JOIN items ON items.id=item_photos.item_id WHERE items.place_id=? ORDER BY item_photos.id').all(id) as { file_name: string }[]),
       ].map((row) => row.file_name)
       db.prepare('DELETE FROM places WHERE id = ?').run(id)
+      queuePhotoDeletionIfUnowned(files)
       notify([{ entity: 'place', id, deleted: true, affectedPlaceIds: [id] }])
       return files
     },
     deleteItem(id) {
       const row = item.get(id) as ItemRow | undefined
       if (!row) return false
+      const files = (db.prepare('SELECT file_name FROM item_photos WHERE item_id=?').all(id) as { file_name: string }[]).map(({ file_name }) => file_name)
       db.prepare('DELETE FROM items WHERE id = ?').run(id)
+      queuePhotoDeletionIfUnowned(files)
       db.prepare("UPDATE places SET revision = revision + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(row.place_id)
       notify([{ entity: 'item', id, deleted: true, affectedPlaceIds: [row.place_id] }, { entity: 'place', id: row.place_id, deleted: false, affectedPlaceIds: [row.place_id] }])
       return true
@@ -123,6 +132,7 @@ export function createInventoryService(db: Database.Database, options: { onChang
         .get(photoId, itemId) as { file_name: string; place_id: number } | undefined
       if (!row) return null
       db.prepare('DELETE FROM item_photos WHERE id=?').run(photoId)
+      queuePhotoDeletionIfUnowned([row.file_name])
       db.prepare('UPDATE items SET revision=revision+1 WHERE id=?').run(itemId)
       db.prepare("UPDATE places SET revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id=?").run(row.place_id)
       notify([
@@ -142,6 +152,7 @@ export function createInventoryService(db: Database.Database, options: { onChang
       const row = db.prepare('SELECT id, place_id, file_name FROM photos WHERE id = ?').get(id) as { id: number; place_id: number; file_name: string } | undefined
       if (!row) return null
       db.prepare('DELETE FROM photos WHERE id = ?').run(id)
+      queuePhotoDeletionIfUnowned([row.file_name])
       db.prepare("UPDATE places SET revision = revision + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(row.place_id)
       notify([{ entity: 'place', id: row.place_id, deleted: false, affectedPlaceIds: [row.place_id] }])
       return row.file_name

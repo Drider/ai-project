@@ -24,6 +24,7 @@ import { configureTelemetrySink } from './telemetry/metrics.ts'
 import { createAiAdmission } from './llm/admission.ts'
 import { createPhotoSearchRepository } from './photo-search/repository.ts'
 import { createPhotoSearchCleanup } from './photo-search/cleanup.ts'
+import { createPermanentPhotoCleanup } from './photo-cleanup.ts'
 import { createPhotoSearchService } from './photo-search/service.ts'
 import { createPhotoActionService } from './photo-search/actions.ts'
 import { createInventoryLookup } from './llm/search-inventory.ts'
@@ -56,13 +57,18 @@ const telemetryTimer=setInterval(()=>{
 const photos = createPhotoStorage(join(env.dataDir, 'photos'))
 // Backups cover the permanent photos directory; quick searches have their own storage.
 const temporaryPhotos = createPhotoStorage(join(env.dataDir, 'photo-search-files'))
+const permanentPhotoCleanup = createPermanentPhotoCleanup(db, photos)
+await permanentPhotoCleanup.run(true)
 const photoSearchRepository = createPhotoSearchRepository(db)
 const photoCleanup = createPhotoSearchCleanup(photoSearchRepository, temporaryPhotos)
 function cleanTemporaryPhotos() {
   return photoCleanup.run().catch(() => console.warn('Не удалось очистить временные снимки поиска.'))
 }
 await cleanTemporaryPhotos()
-const photoCleanupTimer = setInterval(() => { void cleanTemporaryPhotos() }, 60_000)
+function cleanPermanentPhotos() {
+  return permanentPhotoCleanup.run().catch(() => console.warn('Не удалось очистить удалённые фотографии вещей.'))
+}
+const photoCleanupTimer = setInterval(() => { void cleanTemporaryPhotos(); void cleanPermanentPhotos() }, 60_000)
 const index = createRagIndexStore(db)
 const queries = createInventoryQueries(db)
 const repository = createAssistantRepository(db, { now: () => new Date().toISOString() })
@@ -147,6 +153,7 @@ function shutdown() {
     telemetry.close()
     await serverClosed
     await cleanTemporaryPhotos()
+    await cleanPermanentPhotos()
     db.close()
   })()
   return shutdownPromise

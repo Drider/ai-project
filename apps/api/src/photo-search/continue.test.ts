@@ -70,7 +70,7 @@ describe('continuing a quick photo search in a conversation', () => {
     expect(fixture.assistantRepository.listConversations().items).toHaveLength(1)
     const page = fixture.assistantRepository.getConversation(first.conversationId)
     expect(page?.events[0]?.part).toMatchObject({
-      type: 'photo_search', photoIds: [fixture.storedPhotos[0]!.id], selectedId: fixture.candidate.id,
+      type: 'photo_search', searchId: fixture.photoSearch.id, photoIds: [fixture.storedPhotos[0]!.id], selectedId: fixture.candidate.id,
       question: 'Где такой P10F?', matches: [{ items: [{ id: fixture.item.id }] }],
     })
     const restoredPhoto = await fixture.photos.read(fixture.assistantRepository.getConversationPhotoFileName(first.conversationId, fixture.storedPhotos[0]!.id)!)

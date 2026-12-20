@@ -8,6 +8,7 @@ import { recordAiRequest } from '../telemetry/metrics.ts'
 import { recognizeItems } from '../llm/recognize.ts'
 import type { PhotoStorage } from '../photos.ts'
 import type { Store } from '../store.ts'
+import { removeUnownedPhotoFile } from './photo-file-removal.ts'
 import { LlmError } from '../llm/errors.ts'
 import type { createAiAdmission } from '../llm/admission.ts'
 
@@ -48,7 +49,7 @@ export function createPlaceRoutes(store: Store, photos: PhotoStorage, models: Mo
       const id = parseId(c.req.param('id'))
       const deletedFiles = id === null ? null : store.deletePlace(id)
       if (!deletedFiles) return c.json({ error: 'not_found' as const, message: 'Коробка не найдена.' }, 404)
-      await Promise.all(deletedFiles.map((fileName) => photos.remove(fileName)))
+      await Promise.all(deletedFiles.map((fileName) => removeUnownedPhotoFile(store, photos, fileName)))
       return c.body(null, 204)
     })
     .post('/places/:id/items', zValidator('json', itemsInput, (result, c) => {

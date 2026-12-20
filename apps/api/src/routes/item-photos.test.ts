@@ -9,6 +9,7 @@ import { createStore } from '../store.ts'
 import { createTestApp } from '../testing.ts'
 import { createItemRoutes } from './items.ts'
 import { createItemPhotoRoutes } from './item-photos.ts'
+import { createPermanentPhotoCleanup } from '../photo-cleanup.ts'
 
 const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3])
 let directory = ''
@@ -44,6 +45,7 @@ describe('item photo routes', () => {
     expect(store.getPlace(target.id)?.items[0]?.photoIds).toEqual([itemPhotoId])
     const loaded = await app.request(`/items/${item!.id}/photos/${itemPhotoId}/file`)
     expect(loaded.status).toBe(200)
+    expect(loaded.headers.get('cache-control')).toBe('no-store')
     expect(loaded.headers.get('content-type')).toBe('image/jpeg')
     expect(new Uint8Array(await loaded.arrayBuffer())).toEqual(jpeg)
     expect(await photos.getUsedBytes()).toBe(jpeg.byteLength * 2)
@@ -90,6 +92,47 @@ describe('item photo routes', () => {
     const app = new Hono().route('/', createItemPhotoRoutes(store, photos))
     expect((await app.request(`/items/${second!.id}/photos/${photoId}/file`)).status).toBe(404)
     expect((await app.request(`/items/${second!.id}/photos/${photoId}`, { method: 'DELETE' })).status).toBe(404)
+  })
+
+  it('retries permanent file deletion after the filesystem fails once', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'gde-item-photos-retry-'))
+    db = openDatabase(':memory:')
+    const store = createStore(db)
+    const photos = createPhotoStorage(join(directory, 'files'))
+    const place = store.createPlace({ name: 'Коробка', location: 'Полка', hint: null })
+    const [item] = store.addItems(place.id, [{ name: 'Щипцы', details: null }])!
+    const fileName = await photos.save(jpeg, 'image/jpeg')
+    db.prepare('INSERT INTO item_photos (item_id, file_name) VALUES (?, ?)').run(item!.id, fileName)
+    const photoId = Number((db.prepare('SELECT id FROM item_photos WHERE item_id=?').get(item!.id) as { id: number }).id)
+    let failOnce = true
+    const flakyPhotos = {
+      ...photos,
+      async remove(name: string) {
+        if (failOnce) { failOnce = false; throw new Error('disk_busy') }
+        await photos.remove(name)
+      },
+    }
+    const app = new Hono().route('/', createItemPhotoRoutes(store, flakyPhotos))
+
+    const response = await app.request(`/items/${item!.id}/photos/${photoId}`, { method: 'DELETE' })
+    expect(response.status).toBe(204)
+    expect(await photos.getUsedBytes()).toBe(jpeg.byteLength)
+    expect(db.prepare('SELECT file_name FROM photo_file_deletions').all()).toEqual([{ file_name: fileName }])
+
+    await createPermanentPhotoCleanup(db, photos).run()
+    expect(await photos.getUsedBytes()).toBe(0)
+    expect(db.prepare('SELECT file_name FROM photo_file_deletions').all()).toEqual([])
+  })
+
+  it('scans and removes a permanent photo orphan left by an interrupted action', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'gde-item-photos-orphan-'))
+    db = openDatabase(':memory:')
+    const photos = createPhotoStorage(join(directory, 'files'))
+    await photos.save(jpeg, 'image/jpeg')
+
+    await createPermanentPhotoCleanup(db, photos).run(true)
+    expect(await photos.getUsedBytes()).toBe(0)
+    expect(db.prepare('SELECT file_name FROM photo_file_deletions').all()).toEqual([])
   })
 
   it('removes box and item photos when deleting the box', async () => {

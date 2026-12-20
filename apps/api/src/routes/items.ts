@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { itemPatch } from '@gde/contracts'
 import type { PhotoStorage } from '../photos.ts'
 import type { Store } from '../store.ts'
+import { removeUnownedPhotoFile } from './photo-file-removal.ts'
 
 const invalidRequest = {
   error: 'invalid_request' as const,
@@ -30,7 +31,7 @@ export function createItemRoutes(store: Store, photos: PhotoStorage) {
       if (id === null || !fileNames || !store.deleteItem(id)) {
         return c.json({ error: 'not_found' as const, message: 'Вещь не найдена.' }, 404)
       }
-      await Promise.all(fileNames.map((fileName) => photos.remove(fileName)))
+      await Promise.all(fileNames.map((fileName) => removeUnownedPhotoFile(store, photos, fileName)))
       return c.body(null, 204)
     })
 }

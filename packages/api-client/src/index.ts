@@ -29,7 +29,7 @@ import type {
 import { assistantActionView, assistantStatus, conversationListPage, conversationPage, conversationSummary, photoItemActionView, photoSearchContinueResult, photoSearchView, turnView } from '@gde/contracts'
 import type { AppType } from '@gde/api/app'
 
-export { removeItemById, replaceItemById } from './item-state.ts'
+export { removeItemById, removePhotoFromItemById, replaceItemById } from './item-state.ts'
 export { selectRecentPhotoIds } from './photo-selection.ts'
 export { createAssistantSession } from './assistant-session.ts'
 export type { AssistantSession, AssistantSessionOptions, AssistantSessionState, AssistantScheduler } from './assistant-session.ts'
@@ -293,7 +293,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       return validated(() => authorizedFetch(path, { cache: 'no-store' }), photoItemActionView)
     },
 
-    loadItemPhoto: (itemId, photoId) => blob(() => authorizedFetch(`${baseUrl}/api/items/${itemId}/photos/${photoId}/file`)),
+    loadItemPhoto: (itemId, photoId) => blob(() => authorizedFetch(`${baseUrl}/api/items/${itemId}/photos/${photoId}/file`, { cache: 'no-store' })),
 
     deleteItemPhoto: (itemId, photoId) => empty(() => authorizedFetch(`${baseUrl}/api/items/${itemId}/photos/${photoId}`, { method: 'DELETE' })),
   }

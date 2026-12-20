@@ -22,23 +22,33 @@ const details = ref('')
 const sourcePhotoIds = ref<string[]>(props.photoIds ?? [])
 const selectedPhotoIds = ref<string[]>([])
 const localAction = shallowRef<PhotoItemActionView | null>(null)
+const editingAction = ref(false)
+const draftCandidate = shallowRef<PhotoCandidate | null>(null)
 const loading = ref(false)
 const saving = ref(false)
 const errorMessage = ref('')
 const photoUrls = shallowRef<string[]>([])
+const draftSearchId = ref<string | undefined>(props.searchId)
 let requestId = ''
 let requestFingerprint = ''
 let sequence = 0
-const action = computed(() => props.action ?? localAction.value)
+const sourceSearchId = computed(() => props.searchId ?? draftSearchId.value ?? (typeof action.value?.preview.searchId === 'string' ? action.value.preview.searchId : undefined))
+const sourceConversationId = computed(() => props.conversationId ?? props.action?.conversationId)
+const action = computed(() => {
+  if (editingAction.value) return null
+  if (sourceConversationId.value) return props.action ?? null
+  return localAction.value ?? props.action ?? null
+})
 const candidate = computed(() => {
+  if (draftCandidate.value) return draftCandidate.value
   if (props.candidate) return props.candidate
   const preview = action.value?.preview.candidate as Record<string, unknown> | undefined
   return preview && typeof preview.id === 'string'
-    ? { id: preview.id, name: String(preview.name ?? ''), details: typeof preview.details === 'string' ? preview.details : null, photoIndexes: [] }
+    ? { id: preview.id, name: String(preview.name ?? ''), details: typeof preview.details === 'string' ? preview.details : null, photoIndexes: Array.isArray(preview.photoIndexes) ? preview.photoIndexes.filter((index): index is number => typeof index === 'number') : [] }
     : null
 })
 const eligiblePhotoIds = computed(() => {
-  const indexes = props.candidate?.photoIndexes ?? []
+  const indexes = candidate.value?.photoIndexes ?? []
   return indexes.map((index) => sourcePhotoIds.value[index]).filter((id): id is string => !!id)
 })
 const actionPreview = computed(() => action.value?.preview ?? null)
@@ -55,9 +65,10 @@ function releasePhotos() {
 async function loadSourcePhotos(ids: string[]) {
   const current = ++sequence
   releasePhotos()
-  if (!props.searchId || !ids.length) return
+  const searchId = sourceSearchId.value
+  if (!searchId || !ids.length) return
   const loaded = await Promise.all(ids.map(async (id) => {
-    try { return await $api.loadPhotoSearchPhoto(props.searchId!, id) } catch { return null }
+    try { return await $api.loadPhotoSearchPhoto(searchId, id) } catch { return null }
   }))
   if (current !== sequence) return
   photoUrls.value = loaded.map((blob) => blob ? URL.createObjectURL(blob) : '')
@@ -77,8 +88,8 @@ async function loadActionPhotos(currentAction: PhotoItemActionView) {
     photoUrls.value = loaded.map((blob) => blob ? URL.createObjectURL(blob) : '')
     return
   }
-  if (!props.searchId && typeof currentAction.preview.searchId !== 'string') return
-  const searchId = typeof currentAction.preview.searchId === 'string' ? currentAction.preview.searchId : props.searchId!
+  const searchId = typeof currentAction.preview.searchId === 'string' ? currentAction.preview.searchId : props.searchId
+  if (!searchId) return
   const loaded = await Promise.all(actionPhotoIds.value.map(async (id) => {
     try { return await $api.loadPhotoSearchPhoto(searchId, id) } catch { return null }
   }))
@@ -88,13 +99,16 @@ async function loadActionPhotos(currentAction: PhotoItemActionView) {
 
 watch(() => props.action, (next) => {
   if (next) {
+    editingAction.value = false
+    draftCandidate.value = null
     localAction.value = null
     void loadActionPhotos(next)
   }
 }, { immediate: true })
 
 async function prepare() {
-  if (!props.searchId || !candidate.value || placeId.value === '' || saving.value || action.value) return
+  const searchId = sourceSearchId.value
+  if (!searchId || !candidate.value || placeId.value === '' || saving.value || action.value) return
   const input = {
     candidateId: candidate.value.id,
     placeId: placeId.value,
@@ -111,8 +125,9 @@ async function prepare() {
   saving.value = true
   errorMessage.value = ''
   try {
-    const prepared = await $api.preparePhotoItemAction(props.searchId, { ...input, clientRequestId: requestId }, props.conversationId)
+    const prepared = await $api.preparePhotoItemAction(searchId, { ...input, clientRequestId: requestId }, sourceConversationId.value)
     localAction.value = prepared
+    editingAction.value = false
     await loadActionPhotos(prepared)
     if (props.conversationId) emit('prepared')
   } catch (error) {
@@ -138,12 +153,42 @@ function decide(decision: 'confirm' | 'reject') {
 }
 
 function retryDraft() {
+  const current = action.value
+  if (!current || !['rejected', 'conflict', 'failed'].includes(current.status)) return
+  const preview = current.preview
+  const previewCandidate = preview.candidate as Record<string, unknown> | undefined
+  const previewPlace = preview.place as Record<string, unknown> | undefined
+  const searchId = typeof preview.searchId === 'string' ? preview.searchId : sourceSearchId.value
+  draftSearchId.value = searchId
+  const previousPhotos = actionPhotoIds.value
+  draftCandidate.value = previewCandidate && typeof previewCandidate.id === 'string' ? {
+    id: previewCandidate.id,
+    name: String(previewCandidate.name ?? ''),
+    details: typeof previewCandidate.details === 'string' ? previewCandidate.details : null,
+    photoIndexes: Array.isArray(previewCandidate.photoIndexes) ? previewCandidate.photoIndexes.filter((index): index is number => typeof index === 'number') : [],
+  } : null
+  name.value = typeof preview.name === 'string' ? preview.name : draftCandidate.value?.name ?? ''
+  details.value = typeof preview.details === 'string' ? preview.details : draftCandidate.value?.details ?? ''
+  placeId.value = typeof previewPlace?.id === 'number' ? previewPlace.id : ''
   localAction.value = null
+  editingAction.value = true
   errorMessage.value = ''
   requestId = ''
   requestFingerprint = ''
-  selectedPhotoIds.value = []
+  selectedPhotoIds.value = [...previousPhotos]
   releasePhotos()
+  loading.value = true
+  void Promise.all([
+    $api.listPlaces(),
+    searchId ? $api.getPhotoSearch(searchId) : Promise.resolve(null),
+  ]).then(async ([availablePlaces, search]) => {
+    places.value = availablePlaces
+    if (search) sourcePhotoIds.value = search.photoIds
+    selectedPhotoIds.value = selectedPhotoIds.value.filter((id) => eligiblePhotoIds.value.includes(id))
+    await loadSourcePhotos(eligiblePhotoIds.value)
+  }).catch((error) => {
+    errorMessage.value = error instanceof ApiRequestError ? error.message : 'Не удалось обновить снимки и коробки.'
+  }).finally(() => { loading.value = false })
 }
 
 onMounted(async () => {
@@ -168,7 +213,10 @@ onBeforeUnmount(() => { sequence++; releasePhotos() })
 
 <template>
   <section class="photo-item-preview" :aria-label="action ? statusText : 'Добавить новую вещь'">
-    <template v-if="action">
+    <template v-if="conversationId && localAction">
+      <p class="photo-item-preview__success">Предпросмотр добавлен в диалог. Подтвердите его в карточке изменения ниже.</p>
+    </template>
+    <template v-else-if="action">
       <header class="photo-item-preview__header">
         <div><strong>{{ statusText }}</strong><p v-if="action.status === 'pending'" class="photo-item-preview__muted">Каталог изменится только после подтверждения.</p></div>
       </header>
@@ -184,13 +232,14 @@ onBeforeUnmount(() => { sequence++; releasePhotos() })
       <p v-if="action.status === 'pending'" class="photo-item-preview__muted">Проверьте, что такая вещь ещё не добавлена. Похожие записи не подтверждают, что это та же вещь.</p>
       <p v-if="action.status === 'committed'" class="photo-item-preview__success">{{ actionPhotoIds.length ? 'Выбранные снимки теперь хранятся в карточке вещи и переживут удаление чата и истечение поиска.' : 'Вещь добавлена в каталог без фотографии.' }}</p>
       <p v-if="action.error?.message" class="photo-item-preview__error" role="alert">{{ action.error.message }}</p>
+      <p v-if="errorMessage" class="photo-item-preview__error" role="alert">{{ errorMessage }}</p>
       <div v-if="action.status === 'pending'" class="photo-item-preview__buttons">
         <button type="button" class="photo-item-preview__primary" :disabled="busy || saving" @click="decide('confirm')">{{ saving || busy ? 'Сохраняю…' : 'Подтвердить добавление' }}</button>
         <button type="button" :disabled="busy || saving" @click="decide('reject')">Отмена</button>
       </div>
-    </template>
-    <template v-else-if="conversationId && localAction">
-      <p class="photo-item-preview__success">Предпросмотр добавлен в диалог. Подтвердите его в карточке изменения ниже.</p>
+      <div v-else-if="['rejected', 'conflict', 'failed'].includes(action.status)" class="photo-item-preview__buttons">
+        <button type="button" class="photo-item-preview__primary" :disabled="busy || saving || loading" @click="retryDraft">Исправить и подготовить заново</button>
+      </div>
     </template>
     <template v-else>
       <div class="photo-item-preview__header"><strong>Добавить предмет</strong><span>Создастся одна вещь в выбранной коробке.</span></div>

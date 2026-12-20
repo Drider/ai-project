@@ -35,6 +35,8 @@ export interface Store {
   addItems(placeId: number, items: ItemInput[]): Item[] | null
   updateItem(id: number, patch: ItemPatch): Item | null
   deleteItem(id: number): boolean
+  isPhotoFileOwned(fileName: string): boolean
+  finishPhotoDeletion(fileName: string): void
   inventory(): InventoryPlace[]
 }
 
@@ -179,6 +181,14 @@ export function createStore(db: Database.Database, onChanged?: (changes: Invento
 
     deleteItem(id) {
       return db.transaction(() => inventoryService.deleteItem(id))()
+    },
+
+    isPhotoFileOwned(fileName) {
+      return Boolean(db.prepare('SELECT 1 FROM photos WHERE file_name=? UNION ALL SELECT 1 FROM item_photos WHERE file_name=? LIMIT 1').get(fileName, fileName))
+    },
+
+    finishPhotoDeletion(fileName) {
+      db.prepare('DELETE FROM photo_file_deletions WHERE file_name=? AND NOT EXISTS (SELECT 1 FROM photos WHERE file_name=?) AND NOT EXISTS (SELECT 1 FROM item_photos WHERE file_name=?)').run(fileName, fileName, fileName)
     },
 
     inventory() {

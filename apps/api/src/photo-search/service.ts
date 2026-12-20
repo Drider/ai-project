@@ -268,6 +268,7 @@ export function createPhotoSearchService({ repository, photos, store, models, se
         const current = view(search)
         const part = {
           type: 'photo_search' as const,
+          searchId: id,
           photoIds: storedPhotos.map(({ id: photoId }) => photoId),
           candidates: search.description?.candidates ?? [],
           state: current.state,

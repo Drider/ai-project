@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { detectImageType, MAX_PHOTO_BYTES, MAX_PHOTO_REQUEST_BYTES } from '../photos.ts'
 import type { PhotoStorage } from '../photos.ts'
 import type { Store } from '../store.ts'
+import { removeUnownedPhotoFile } from './photo-file-removal.ts'
 
 function parseId(value: string): number | null {
   const id = Number(value)
@@ -69,7 +70,7 @@ export function createPhotoRoutes(store: Store, photos: PhotoStorage) {
       const id = parseId(c.req.param('id'))
       const fileName = id === null ? null : store.deletePhoto(id)
       if (!fileName) return c.json({ error: 'not_found' as const, message: 'Фото не найдено.' }, 404)
-      await photos.remove(fileName)
+      await removeUnownedPhotoFile(store, photos, fileName)
       return c.body(null, 204)
     })
 }

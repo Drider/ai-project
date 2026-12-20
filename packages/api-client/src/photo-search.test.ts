@@ -20,3 +20,17 @@ it('отправляет три фото и вопрос одним multipart з
   expect(result.question).toBe('Где такой P10F?')
   expect(await client.ask('Где ножницы?')).toEqual([])
 })
+
+it('loads permanent item photos without browser caching', async () => {
+  let request: Request | undefined
+  const client = createApiClient({
+    baseUrl: '', getToken: () => 'token', onUnauthorized: vi.fn(),
+    fetch: async (input, init) => {
+      request = input instanceof Request ? input : new Request(new URL(String(input), 'https://api.example.test'), init)
+      return new Response(new Blob(['photo'], { type: 'image/jpeg' }))
+    },
+  })
+
+  await client.loadItemPhoto(4, 9)
+  expect(request?.cache).toBe('no-store')
+})

@@ -85,6 +85,35 @@ describe('photo item actions', () => {
     })
   })
 
+  it('does not prepare a second action while the conversation has an active turn', async () => {
+    const fixture = await setup()
+    const event = {
+      type: 'photo_search' as const, searchId: fixture.search.id, photoIds: fixture.storedPhotos.map(({ id }) => id),
+      candidates: [fixture.candidate], state: 'results' as const, selectedId: fixture.candidate.id,
+      query: 'Щипцы', question: null, answer: null, matches: [],
+    }
+    const continued = fixture.searches.continueSearch(fixture.search.id, Date.parse('2026-12-20T09:00:00Z'), () => fixture.assistantRepository.createConversationFromPhotoSearch(event).id)
+    if (continued.kind !== 'created') throw new Error('test_setup_failed')
+    const turn = fixture.assistantRepository.enqueueMessage(continued.conversationId, { clientRequestId: randomUUID(), text: 'Найди вещь' })
+    expect(turn.kind).toBe('accepted')
+
+    expect(() => fixture.actions.preparePhotoAction(fixture.search.id, fixture.input(), continued.conversationId)).toThrow(expect.objectContaining({ code: 'conversation_busy' }))
+    expect(fixture.db.prepare('SELECT COUNT(*) AS count FROM photo_item_actions').get()).toEqual({ count: 0 })
+  })
+
+  it('removes the losing permanent copy when concurrent confirmations commit once', async () => {
+    const fixture = await setup()
+    const action = fixture.actions.preparePhotoAction(fixture.search.id, fixture.input())
+    const results = await Promise.all([
+      fixture.actions.decidePhotoAction(action.id, 'confirm'),
+      fixture.actions.decidePhotoAction(action.id, 'confirm'),
+    ])
+
+    expect(results.map((result) => result?.status)).toEqual(['committed', 'committed'])
+    expect(fixture.store.getPlace(fixture.place.id)?.items).toHaveLength(2)
+    expect(await fixture.itemPhotos.listNames()).toHaveLength(1)
+  })
+
   it('cancels without changing the catalog or copying temporary photos', async () => {
     const fixture = await setup()
     const action = fixture.actions.preparePhotoAction(fixture.search.id, fixture.input())
@@ -180,5 +209,6 @@ describe('photo item actions', () => {
     expect(fixture.store.getPlace(fixture.place.id)?.items.find(({ id }) => id === itemId)?.photoIds).toHaveLength(1)
     expect(await fixture.itemPhotos.getUsedBytes()).toBe(jpeg.byteLength)
     expect(await fixture.sourcePhotos.getUsedBytes()).toBe(0)
+    expect(fixture.actions.getPhotoAction(action.id)).toBeNull()
   })
 })

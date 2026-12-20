@@ -15,7 +15,7 @@ export function migrateItemPhotosSchema(db: Database.Database): void {
       client_request_id TEXT NOT NULL UNIQUE,
       request_digest TEXT NOT NULL,
       search_id TEXT NOT NULL,
-      conversation_id TEXT REFERENCES assistant_conversations(id) ON DELETE SET NULL,
+      conversation_id TEXT REFERENCES assistant_conversations(id) ON DELETE CASCADE,
       candidate_id TEXT NOT NULL,
       place_id INTEGER NOT NULL,
       place_revision INTEGER NOT NULL,
