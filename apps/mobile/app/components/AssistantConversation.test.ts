@@ -81,4 +81,88 @@ describe('AssistantConversation', () => {
     expect(wrapper.find('.assistant-composer__photos img').exists()).toBe(false)
     expect(wrapper.emitted('sendPhotos')).toBeUndefined()
   })
+
+  it('restores an assistant camera frame in its original slot with its question', async () => {
+    const data = state()
+    data.pendingAction = null
+    data.conversation = { ...data.conversation!, pendingActionId: null }
+    const photo = new Blob(['restored frame'], { type: 'image/jpeg' })
+    const restoredPhoto = {
+      photo,
+      target: { conversationId: data.conversation.id, photoIndex: 1, photoCount: 2, question: 'Где такой приёмник?' },
+    }
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: data, restoredPhoto: restoredPhoto as never } })
+
+    expect((wrapper.get('#assistant-message').element as HTMLTextAreaElement).value).toBe('Где такой приёмник?')
+    expect(wrapper.text()).toContain('Снимок 1 не восстановился')
+    expect(wrapper.findAll('.assistant-composer__photos > div')).toHaveLength(2)
+  })
+
+  it('does not consume a restored camera frame in a different conversation', async () => {
+    const data = state()
+    data.pendingAction = null
+    data.conversation = { ...data.conversation!, pendingActionId: null }
+    const restoredPhoto = {
+      photo: new Blob(['restored frame'], { type: 'image/jpeg' }),
+      target: { conversationId: randomUUID(), photoIndex: 1, photoCount: 2, question: 'Не тот чат' },
+    }
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: data, restoredPhoto: restoredPhoto as never } })
+
+    expect(wrapper.find('#assistant-message').exists()).toBe(true)
+    expect((wrapper.get('#assistant-message').element as HTMLTextAreaElement).value).toBe('')
+    expect(wrapper.findAll('.assistant-composer__photos > div')).toHaveLength(0)
+    expect(wrapper.emitted('photoConsumed')).toBeUndefined()
+  })
+
+  it('offers retry for an interrupted photo message', async () => {
+    const data = state()
+    data.pendingAction = null
+    data.conversation = { ...data.conversation!, pendingActionId: null }
+    const turnId = randomUUID()
+    data.events = [
+      { id: randomUUID(), sequence: 1, conversationId: data.conversation.id, turnId, createdAt: '', part: { type: 'photo_message', searchId: randomUUID(), photoIds: [randomUUID()], text: 'Найди похожее', clientRequestId: randomUUID() } },
+      { id: randomUUID(), sequence: 2, conversationId: data.conversation.id, turnId, createdAt: '', part: { type: 'notice', code: 'turn_interrupted', text: 'Сервер перезапустился.' } },
+    ]
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: data } })
+
+    expect(wrapper.text()).toContain('Продолжить запрос')
+  })
+})
+
+it('restores a camera result received before the conversation finishes loading', async () => {
+  const ready = state()
+  ready.pendingAction = null
+  ready.conversation = { ...ready.conversation!, pendingActionId: null }
+  ready.events = []
+  const restoredPhoto = {
+    photo: new Blob(['frame'], { type: 'image/jpeg' }),
+    target: { conversationId: ready.conversation.id, question: 'Где приёмник?', photoIndex: 0, photoCount: 1 },
+  }
+  const wrapper = await mountSuspended(AssistantConversation, {
+    props: { state: { ...ready, conversation: null, loading: true }, restoredPhoto },
+  })
+  expect(wrapper.emitted('photoConsumed')).toBeUndefined()
+  await wrapper.setProps({ state: ready })
+  expect((wrapper.get('#assistant-message').element as HTMLTextAreaElement).value).toBe('Где приёмник?')
+  expect(wrapper.emitted('photoConsumed')).toHaveLength(1)
+  await wrapper.get('form').trigger('submit')
+  expect(wrapper.emitted('sendPhotos')).toEqual([['Где приёмник?', [restoredPhoto.photo]]])
+})
+
+it('allows dropping missing slots and sending text after camera recovery', async () => {
+  const ready = state()
+  ready.pendingAction = null
+  ready.conversation = { ...ready.conversation!, pendingActionId: null }
+  ready.events = []
+  const restoredPhoto = {
+    photo: new Blob(['frame'], { type: 'image/jpeg' }),
+    target: { conversationId: ready.conversation.id, question: 'Где приёмник?', photoIndex: 1, photoCount: 2 },
+  }
+  const wrapper = await mountSuspended(AssistantConversation, { props: { state: ready, restoredPhoto } })
+  await wrapper.get('button[aria-label="Удалить снимок 2"]').trigger('click')
+  const dropMissing = wrapper.find('.assistant-composer__photos button')
+  if (dropMissing.exists()) await dropMissing.trigger('click')
+  expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+  await wrapper.get('form').trigger('submit')
+  expect(wrapper.emitted('send')).toEqual([['Где приёмник?']])
 })

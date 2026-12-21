@@ -224,3 +224,131 @@ describe('continuing a quick photo search in a conversation', () => {
     expect((await app.request(`/api/assistant/conversations/${first.conversationId}/photos/${photoId}`, { headers: auth })).status).toBe(404)
   })
 })
+
+it('keeps the original search separate from later photos in the same conversation', async () => {
+  const f = await setup()
+  const { conversationId } = f.service.continueToConversation(f.photoSearch.id)
+  const result = await f.service.enqueueAssistantPhotoMessage(conversationId, {
+    clientRequestId: randomUUID(), text: '', photos: [{ bytes: jpeg, mediaType: 'image/jpeg' }],
+  })
+  expect(result.kind).toBe('accepted')
+  const part = f.assistantRepository.getConversation(conversationId)?.events.at(-1)?.part
+  if (part?.type !== 'photo_message') throw new Error('expected_photo_message')
+  expect(f.service.get(f.photoSearch.id).photoIds).toEqual(f.storedPhotos.map(({ id }) => id))
+  await expect(f.service.readPhoto(f.photoSearch.id, part.photoIds[0]!)).rejects.toMatchObject({ code: 'not_found' })
+})
+
+it('allows a chat candidate selection after the quick search TTL', async () => {
+  const f = await setup()
+  const conversation = f.assistantRepository.createConversation()
+  const result = await f.service.enqueueAssistantPhotoMessage(conversation.id, {
+    clientRequestId: randomUUID(), text: '', photos: [{ bytes: jpeg, mediaType: 'image/jpeg' }],
+  })
+  expect(result.kind).toBe('accepted')
+  const part = f.assistantRepository.getConversation(conversation.id)?.events[0]?.part
+  if (part?.type !== 'photo_message') throw new Error('expected_photo_message')
+  f.photoRepository.describe(part.searchId, {
+    candidates: [f.candidate, { ...f.candidate, id: randomUUID(), name: 'Другой предмет' }], primaryId: null,
+  })
+  const now = start + 31 * 60_000
+  const service = createPhotoSearchService({
+    repository: f.photoRepository, photos: f.photos, store: f.store, models: {} as Models,
+    now: () => now,
+    searchInventory: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); return [] },
+  })
+  await expect(service.select(part.searchId, { candidateId: f.candidate.id })).resolves.toMatchObject({
+    state: 'results', selectedId: f.candidate.id,
+  })
+})
+
+it('keeps a continued candidate choice selectable from its originating conversation', async () => {
+  const f = await setup()
+  const otherCandidate = { ...f.candidate, id: randomUUID(), name: 'Приёмник P6F V5' }
+  f.photoRepository.describe(f.photoSearch.id, { candidates: [f.candidate, otherCandidate], primaryId: null })
+  f.db.prepare('UPDATE photo_searches SET selection=NULL WHERE id=?').run(f.photoSearch.id)
+  const { conversationId } = f.service.continueToConversation(f.photoSearch.id)
+  const event = f.assistantRepository.getConversation(conversationId)?.events[0]
+  expect(event?.part).toMatchObject({ type: 'photo_search', state: 'choose' })
+  expect(event?.turnId).toEqual(expect.any(String))
+  if (!event?.turnId) throw new Error('expected_completed_source_turn')
+
+  const choice = f.assistantRepository.enqueuePhotoSelection(conversationId, event.turnId, {
+    clientRequestId: randomUUID(), candidateId: otherCandidate.id,
+  })
+
+  expect(choice).toMatchObject({ kind: 'accepted' })
+  if (choice.kind !== 'accepted') throw new Error('expected_accepted_selection')
+  expect(f.assistantRepository.getContext(conversationId, choice.turn.id, 12).currentPhotoSelection).toMatchObject({
+    sourceTurnId: event.turnId, candidateId: otherCandidate.id, searchId: f.photoSearch.id,
+  })
+})
+
+it('links a legacy detached candidate choice when reopening its conversation', async () => {
+  const f = await setup()
+  const otherCandidate = { ...f.candidate, id: randomUUID(), name: 'Приёмник P6F V5' }
+  f.photoRepository.describe(f.photoSearch.id, { candidates: [f.candidate, otherCandidate], primaryId: null })
+  f.db.prepare('UPDATE photo_searches SET selection=NULL WHERE id=?').run(f.photoSearch.id)
+  const { conversationId } = f.service.continueToConversation(f.photoSearch.id)
+  const detached = f.db.prepare("SELECT id, turn_id FROM assistant_events WHERE conversation_id=? AND type='photo_search'").get(conversationId) as { id: string; turn_id: string | null }
+  if (detached.turn_id) {
+    f.db.prepare('UPDATE assistant_events SET turn_id=NULL WHERE id=?').run(detached.id)
+    f.db.prepare('DELETE FROM assistant_turns WHERE id=?').run(detached.turn_id)
+  }
+
+  const event = f.assistantRepository.getConversation(conversationId)?.events[0]
+
+  expect(event?.part).toMatchObject({ type: 'photo_search', state: 'choose' })
+  expect(event?.turnId).toEqual(expect.any(String))
+})
+
+async function legacyChoice(withSearchId: boolean) {
+  const f = await setup()
+  const second = { ...f.candidate, id: randomUUID(), name: 'P6F V5' }
+  f.photoRepository.describe(f.photoSearch.id, { candidates: [f.candidate, second], primaryId: null })
+  f.db.prepare('UPDATE photo_searches SET selection=NULL, question=NULL WHERE id=?').run(f.photoSearch.id)
+  const { conversationId } = f.service.continueToConversation(f.photoSearch.id)
+  const original = f.db.prepare("SELECT id, turn_id, payload_json FROM assistant_events WHERE conversation_id=? AND type='photo_search'").get(conversationId) as { id: string; turn_id: string; payload_json: string }
+  const payload = JSON.parse(original.payload_json)
+  if (!withSearchId) delete payload.searchId
+  f.db.prepare('UPDATE assistant_events SET turn_id=NULL, payload_json=? WHERE id=?').run(JSON.stringify(payload), original.id)
+  f.db.prepare('DELETE FROM assistant_turns WHERE id=?').run(original.turn_id)
+  f.db.prepare('DELETE FROM photo_search_attachments WHERE search_id=?').run(f.photoSearch.id)
+  return { f, conversationId, second }
+}
+
+it('recovers a stage 3 choice without a historical searchId or turnId', async () => {
+  const { f, conversationId } = await legacyChoice(false)
+  const event = f.assistantRepository.getConversation(conversationId)?.events[0]
+  expect(event?.part).toMatchObject({ type: 'photo_search', searchId: f.photoSearch.id })
+  expect(event?.turnId).toBeTruthy()
+  expect(f.photoRepository.photos(f.photoSearch.id)).toEqual(f.storedPhotos)
+})
+
+it('does not recover a legacy choice when matching searches are ambiguous', async () => {
+  const { f, conversationId, second } = await legacyChoice(false)
+  f.db.prepare('INSERT INTO photo_searches (id, client_request_id, digest, expires_at, description, continued_conversation_id) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(randomUUID(), randomUUID(), 'duplicate', f.photoSearch.expiresAt, JSON.stringify({ candidates: [f.candidate, second], primaryId: f.candidate.id }), conversationId)
+
+  const event = f.assistantRepository.getConversation(conversationId)?.events[0]
+  expect(event?.turnId).toBeUndefined()
+  expect(event?.part.type === 'photo_search' ? event.part.searchId : 'unexpected').toBeUndefined()
+})
+
+it('preserves the original frames after selecting a legacy chat candidate', async () => {
+  const { f, conversationId, second } = await legacyChoice(true)
+  const event = f.assistantRepository.getConversation(conversationId)?.events[0]
+  if (!event?.turnId) throw new Error('missing turn')
+  expect(f.photoRepository.photos(f.photoSearch.id)).toEqual(f.storedPhotos)
+  const choice = f.assistantRepository.enqueuePhotoSelection(conversationId, event.turnId, {
+    clientRequestId: randomUUID(), candidateId: second.id,
+  })
+  if (choice.kind !== 'accepted') throw new Error('selection was not accepted')
+  f.assistantRepository.claimTurn()
+  const view = await f.service.select(f.photoSearch.id, { candidateId: second.id })
+  f.assistantRepository.appendEvents(choice.turn.id, [{
+    type: 'photo_search', searchId: view.id, photoIds: [], candidates: view.candidates, state: view.state,
+    selectedId: view.selectedId, query: view.query, question: view.question, answer: view.answer, matches: view.matches,
+  }])
+  f.assistantRepository.finishTurn(choice.turn.id, 'completed')
+  expect(f.photoRepository.photos(f.photoSearch.id)).toEqual(f.storedPhotos)
+})

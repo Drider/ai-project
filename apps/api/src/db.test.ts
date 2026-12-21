@@ -78,6 +78,31 @@ describe('SQLite database', () => {
     migrated.close()
   })
 
+  it('migrates populated v5 question, answer, and ordered photo links', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'gde-db-v5-photo-question-'))
+    const path = join(directory, 'inventory.sqlite')
+    const v5 = openDatabase(path)
+    const searches = createPhotoSearchRepository(v5)
+    const search = searches.create({ id: 'v5-search', clientRequestId: 'v5-request', digest: 'digest', expiresAt: Date.now() + 60_000, question: 'Где такой приёмник?' })
+    const stored = await searches.savePhotos(search.id, createPhotoStorage(join(directory, 'photo-search-files')), [
+      { bytes: new Uint8Array([0xff, 0xd8, 0xff, 1]), mediaType: 'image/jpeg' },
+      { bytes: new Uint8Array([0xff, 0xd8, 0xff, 2]), mediaType: 'image/jpeg' },
+    ])
+    v5.prepare('UPDATE photo_searches SET answer=? WHERE id=?').run('На верхней полке.', search.id)
+    const before = v5.prepare('SELECT photo_id, position FROM photo_search_attachments WHERE search_id=? ORDER BY position').all(search.id)
+    v5.exec('DROP TABLE photo_file_deletions; DROP TABLE photo_item_actions; DROP TABLE item_photos; DROP TABLE assistant_conversation_photos; ALTER TABLE photo_searches DROP COLUMN continued_conversation_id; PRAGMA user_version = 5')
+    v5.close()
+
+    const migrated = openDatabase(path)
+
+    expect(migrated.pragma('user_version', { simple: true })).toBe(9)
+    expect(migrated.prepare('SELECT question, answer FROM photo_searches WHERE id=?').get(search.id)).toEqual({ question: 'Где такой приёмник?', answer: 'На верхней полке.' })
+    expect(migrated.prepare('SELECT photo_id, position FROM photo_search_attachments WHERE search_id=? ORDER BY position').all(search.id)).toEqual(before)
+    expect(createPhotoSearchRepository(migrated).photos(search.id).map(({ id }) => id)).toEqual(stored.map(({ id }) => id))
+    expect(migrated.pragma('foreign_key_check')).toEqual([])
+    migrated.close()
+  })
+
 
 
   it('migrates a populated v6 database and preserves box, item, search, and conversation photo links', async () => {
@@ -109,6 +134,47 @@ describe('SQLite database', () => {
     expect(migrated.prepare('SELECT conversation_id, photo_id, position FROM assistant_conversation_photos').all()).toEqual(before)
     expect(migrated.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='item_photos'").get()).toEqual({ name: 'item_photos' })
     expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    migrated.close()
+  })
+
+  it('migrates populated v7 item photos and a pending photo action', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'gde-db-v7-photo-actions-'))
+    const path = join(directory, 'inventory.sqlite')
+    const v7 = openDatabase(path)
+    const store = createStore(v7)
+    const place = store.createPlace({ name: 'Инструменты', location: 'полка', hint: null })
+    const item = store.addItems(place.id, [{ name: 'Приёмник', details: 'P6F V5' }])![0]!
+    const conversation = createAssistantRepository(v7, { now: () => '2026-12-20T09:00:00.000Z' }).createConversation()
+    const searches = createPhotoSearchRepository(v7)
+    const search = searches.create({ id: 'v7-search', clientRequestId: 'v7-request', digest: 'digest', expiresAt: Date.now() + 60_000 })
+    const source = (await searches.savePhotos(search.id, createPhotoStorage(join(directory, 'photo-search-files')), [
+      { bytes: new Uint8Array([0xff, 0xd8, 0xff, 3]), mediaType: 'image/jpeg' },
+    ]))[0]!
+    v7.prepare('INSERT INTO item_photos (item_id, file_name) VALUES (?, ?)').run(item.id, 'kept-item-photo.jpg')
+    v7.prepare(`INSERT INTO photo_item_actions (id, client_request_id, request_digest, search_id, conversation_id, candidate_id, place_id,
+      place_revision, name, details, photo_ids_json, preview_json, status, expires_at, receipt_json, error_json, created_at, updated_at)
+      VALUES ('v7-action', 'v7-action-request', 'request-digest', ?, ?, 'candidate', ?, 1, 'Новый предмет', NULL, ?, '{}', 'pending',
+        '2026-12-20T09:30:00.000Z', NULL, NULL, '2026-12-20T09:00:00.000Z', '2026-12-20T09:00:00.000Z')`)
+      .run(search.id, conversation.id, place.id, JSON.stringify([source.id]))
+    v7.exec(`DROP TABLE photo_file_deletions;
+      DROP INDEX IF EXISTS item_photos_source_unique_idx;
+      DROP INDEX IF EXISTS item_photos_content_unique_idx;
+      ALTER TABLE item_photos DROP COLUMN source_search_id;
+      ALTER TABLE item_photos DROP COLUMN source_photo_id;
+      ALTER TABLE item_photos DROP COLUMN content_sha256;
+      ALTER TABLE photo_item_actions DROP COLUMN item_id;
+      ALTER TABLE photo_item_actions DROP COLUMN item_revision;
+      PRAGMA user_version = 7`)
+    v7.close()
+
+    const migrated = openDatabase(path)
+
+    expect(migrated.pragma('user_version', { simple: true })).toBe(9)
+    expect(migrated.prepare('SELECT item_id, file_name FROM item_photos').all()).toEqual([{ item_id: item.id, file_name: 'kept-item-photo.jpg' }])
+    expect(migrated.prepare('SELECT id, conversation_id, status, item_id, item_revision FROM photo_item_actions').get()).toEqual({
+      id: 'v7-action', conversation_id: conversation.id, status: 'pending', item_id: null, item_revision: null,
+    })
+    expect(migrated.pragma('foreign_key_check')).toEqual([])
     migrated.close()
   })
 

@@ -67,12 +67,16 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
   let pollHandle: unknown = null
   let pendingSend: { clientRequestId: string; text: string } | null = null
   let pendingPhotoSend: { clientRequestId: string; text: string; photos: Blob[] } | null = null
+  let pendingInterruptedPhotoSend: { conversationId: string; sourceTurnId: string; clientRequestId: string; text: string } | null = null
+  let interruptedPhotoRetryInFlight = false
   let pendingPhotoSelection: { clientRequestId: string; sourceTurnId: string; candidateId: string } | null = null
+  let photoSelectionInFlightTurnId: string | null = null
   const listeners = new Set<(state: AssistantSessionState) => void>()
 
   const emit = () => { for (const listener of listeners) listener(state) }
   const update = (patch: Partial<AssistantSessionState>) => { state = { ...state, ...patch }; emit() }
   const clearPoll = () => { if (pollHandle !== null) scheduler.clearTimeout(pollHandle); pollHandle = null }
+  const turnAndActionState = () => ({ activeTurnId: state.activeTurn?.id ?? null, pendingActionId: state.pendingAction?.id ?? null })
   const schedulePoll = () => {
     clearPoll()
     if (!active || disposed || !state.conversation || !retryableTurn(state.activeTurn)) return
@@ -111,10 +115,11 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
       let acceptedPhotoMessageId = state.acceptedPhotoMessageId
       if (pendingPhotoSend && merged.some((event) => event.part.type === 'photo_message' && event.part.clientRequestId === pendingPhotoSend!.clientRequestId)) {
         acceptedPhotoMessageId = pendingPhotoSend.clientRequestId
+        if (pendingInterruptedPhotoSend?.clientRequestId === pendingPhotoSend.clientRequestId) pendingInterruptedPhotoSend = null
         pendingPhotoSend = null
       }
       if (pendingPhotoSelection && merged.some((event) => event.part.type === 'photo_selection' && event.part.clientRequestId === pendingPhotoSelection!.clientRequestId)) pendingPhotoSelection = null
-      state = { ...state, events: merged, activeTurn: page.activeTurn, pendingAction: page.pendingAction, optimisticMessage, selectingPhotoTurnId: pendingPhotoSelection?.sourceTurnId ?? null, acceptedPhotoMessageId, loading: false, error: null }
+      state = { ...state, events: merged, activeTurn: page.activeTurn, pendingAction: page.pendingAction, optimisticMessage, selectingPhotoTurnId: photoSelectionInFlightTurnId, acceptedPhotoMessageId, loading: false, error: null }
       emit()
       schedulePoll()
     } catch (error) {
@@ -133,7 +138,9 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
       clearPoll()
       pendingSend = null
       pendingPhotoSend = null
+      pendingInterruptedPhotoSend = null
       pendingPhotoSelection = null
+      photoSelectionInFlightTurnId = null
       state = { ...emptyState(), loading: true }
       emit()
       try { await loadConversation(id, token) }
@@ -190,6 +197,7 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
       try {
         const turn = await client.sendPhotoMessage(conversationId, request)
         if (token !== generation || disposed) return
+        if (pendingInterruptedPhotoSend?.clientRequestId === request.clientRequestId) pendingInterruptedPhotoSend = null
         pendingPhotoSend = null
         update({ activeTurn: retryableTurn(turn) ? turn : state.activeTurn, sending: false, acceptedPhotoMessageId: request.clientRequestId })
         await refresh()
@@ -203,10 +211,11 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
     async selectPhotoCandidate(sourceTurnId, candidateId) {
       const conversationId = state.conversation?.id
       const sameSelection = pendingPhotoSelection?.sourceTurnId === sourceTurnId && pendingPhotoSelection.candidateId === candidateId
-      if (!conversationId || disposed || state.sending || state.selectingPhotoTurnId && !sameSelection || retryableTurn(state.activeTurn) || state.pendingAction) return
+      if (!conversationId || disposed || state.sending || photoSelectionInFlightTurnId || retryableTurn(state.activeTurn) || state.pendingAction) return
       const request = sameSelection ? pendingPhotoSelection! : { clientRequestId: uuid(), sourceTurnId, candidateId }
       pendingPhotoSelection = request
       const token = generation
+      photoSelectionInFlightTurnId = sourceTurnId
       update({ selectingPhotoTurnId: sourceTurnId, error: null })
       try {
         const turn = await client.selectAssistantPhotoCandidate(conversationId, sourceTurnId, { clientRequestId: request.clientRequestId, candidateId })
@@ -217,7 +226,12 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
       } catch (error) {
         if (token !== generation || disposed) return
         if (!isNetworkError(error)) pendingPhotoSelection = null
-        update({ selectingPhotoTurnId: pendingPhotoSelection ? sourceTurnId : null, error: messageOf(error) })
+        update({ error: messageOf(error) })
+      } finally {
+        if (token === generation && !disposed) {
+          photoSelectionInFlightTurnId = null
+          update({ selectingPhotoTurnId: null })
+        }
       }
     },
     async decide(actionId, decision) {
@@ -246,17 +260,52 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
     },
     async retryInterrupted() {
       const conversationId = state.conversation?.id
-      if (!conversationId || disposed || state.pendingAction || retryableTurn(state.activeTurn)) return
+      const stateAtStart = turnAndActionState()
+      if (!conversationId || disposed || state.sending || state.pendingAction || retryableTurn(state.activeTurn) || interruptedPhotoRetryInFlight) return
       const interrupted = [...state.events].reverse().find((event) => event.part.type === 'notice' && event.part.code === 'turn_interrupted')
       if (!interrupted?.turnId) return
       const original = state.events.find((event) => event.turnId === interrupted.turnId && (event.part.type === 'user_message' || event.part.type === 'photo_message'))
       if (!original) return
       pendingSend = null
-      pendingPhotoSend = null
-      if (original.part.type === 'user_message') await this.send(original.part.text)
+      if (original.part.type === 'user_message') {
+        pendingPhotoSend = null
+        pendingInterruptedPhotoSend = null
+        await this.send(original.part.text)
+      }
       else if (original.part.type === 'photo_message') {
-        const photos = await Promise.all(original.part.photoIds.map((photoId) => client.loadConversationPhoto(original.conversationId, photoId)))
-        await this.sendPhotos(original.part.text, photos)
+        interruptedPhotoRetryInFlight = true
+        const retry = pendingInterruptedPhotoSend?.conversationId === conversationId && pendingInterruptedPhotoSend.sourceTurnId === interrupted.turnId
+          ? pendingInterruptedPhotoSend
+          : (() => {
+              const nextId = uuid()
+              const clientRequestId = nextId === original.part.clientRequestId
+                ? `${nextId.slice(0, -1)}${nextId.endsWith('0') ? '1' : '0'}`
+                : nextId
+              return { conversationId, sourceTurnId: interrupted.turnId!, clientRequestId, text: original.part.text }
+            })()
+        pendingInterruptedPhotoSend = retry
+        const token = generation
+        const lastSequence = state.events.at(-1)?.sequence ?? 0
+        let photos: Blob[]
+        try {
+          try { photos = await Promise.all(original.part.photoIds.map((photoId) => client.loadConversationPhoto(original.conversationId, photoId))) }
+          catch {
+            if (token === generation && !disposed) update({ error: 'Не удалось загрузить исходные снимки. Проверьте вложения и повторите отправку.' })
+            return
+          }
+          if (token !== generation || disposed) return
+          const currentState = turnAndActionState()
+          if (state.conversation?.id !== conversationId || (state.events.at(-1)?.sequence ?? 0) !== lastSequence
+            || currentState.activeTurnId !== stateAtStart.activeTurnId || currentState.pendingActionId !== stateAtStart.pendingActionId
+            || !state.events.some((event) => event.id === original.id)) {
+            update({ error: 'Диалог изменился во время загрузки снимков. Обновите его и проверьте последний ход.' })
+            return
+          }
+          pendingPhotoSend = { clientRequestId: retry.clientRequestId, text: retry.text, photos }
+          await this.sendPhotos(original.part.text, photos)
+        } finally {
+          interruptedPhotoRetryInFlight = false
+        }
       }
     },
     setActive(value) {
@@ -266,6 +315,6 @@ export function createAssistantSession(client: ApiClient, options: AssistantSess
       else void refresh()
     },
     subscribe(listener) { listeners.add(listener); listener(state); return () => listeners.delete(listener) },
-    dispose() { if (disposed) return; disposed = true; generation++; clearPoll(); listeners.clear(); pendingSend = null; pendingPhotoSend = null; pendingPhotoSelection = null },
+    dispose() { if (disposed) return; disposed = true; generation++; clearPoll(); listeners.clear(); pendingSend = null; pendingPhotoSend = null; pendingInterruptedPhotoSend = null; pendingPhotoSelection = null; photoSelectionInFlightTurnId = null },
   }
 }

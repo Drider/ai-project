@@ -169,9 +169,7 @@ export function createAssistantRoutes(deps: AssistantRouteDeps = { enabled: fals
     const conversationId = parseId(c.req.param('id'))
     const sourceTurnId = parseId(c.req.param('turnId'))
     if (!conversationId || !sourceTurnId) return c.json(notFound, 404)
-    const result = deps.repository!.enqueuePhotoSelection(conversationId, sourceTurnId, c.req.valid('json'), deps.admission
-      ? () => deps.admission!.consumeRequest('owner')
-      : undefined)
+    const result = deps.repository!.enqueuePhotoSelection(conversationId, sourceTurnId, c.req.valid('json'))
     if (result.kind === 'invalid_selection') return c.json(notFound, 404)
     if (result.kind === 'accepted') return c.json(result.turn, 202)
     if (result.kind === 'replayed') return c.json(result.turn, 200)

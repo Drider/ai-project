@@ -75,6 +75,15 @@ export function createPhotoSearchService({ repository, photos, store, models, se
     return selection ? resolveInventoryMatches(store, selection.matches).filter((match) => match.items.length > 0) : []
   }
 
+  function selectionMatchesAreCurrent(selection: StoredSelection): boolean {
+    const current = currentMatches(selection)
+    return current.length === selection.matches.length && current.every((match, index) => {
+      const saved = selection.matches[index]
+      return !!saved && match.place.id === saved.placeId && match.items.length === saved.itemIds.length
+        && match.items.every((item, itemIndex) => item.id === saved.itemIds[itemIndex])
+    })
+  }
+
   function view({ id, expiresAt, description, selection, question, answer }: StoredPhotoSearch): PhotoSearchView {
     if (!description) throw new LlmError('busy', undefined)
     const matches = currentMatches(selection)
@@ -111,7 +120,9 @@ export function createPhotoSearchService({ repository, photos, store, models, se
     const current = pending.get(search.id)
     if (current?.key === key) return current.promise
     if (current) throw new LlmError('busy', undefined)
-    const timeout = Math.min(PHOTO_SEARCH_DEADLINE_MS, Math.max(1, search.expiresAt - now()))
+    const timeout = search.continuedConversationId
+      ? PHOTO_SEARCH_DEADLINE_MS
+      : Math.min(PHOTO_SEARCH_DEADLINE_MS, Math.max(1, search.expiresAt - now()))
     const signal = requestSignal ? AbortSignal.any([AbortSignal.timeout(timeout), requestSignal]) : AbortSignal.timeout(timeout)
     const promise = withTelemetryTrace(search.id, () => work(signal), { omitContent: true })
       .catch((error: unknown) => {
@@ -187,18 +198,21 @@ export function createPhotoSearchService({ repository, photos, store, models, se
         if (existing.digest !== digest || existing.continuedConversationId !== conversationId) throw new PhotoSearchError('idempotency_conflict', 'Этот идентификатор уже использован для другого запроса.')
         search = existing
       } else {
-        const saved: Array<{ id: string; fileName: string }> = []
-        try {
-          for (const photo of input.photos) saved.push({ id: randomUUID(), fileName: await photos.save(photo.bytes, photo.mediaType) })
-          const result = repository.createForConversation({ id: randomUUID(), clientRequestId, digest, expiresAt: now() + PHOTO_SEARCH_TTL_MS, question: text || null }, conversationId, saved)
-          search = result.search
-          created = result.created
-          if (!created) await Promise.all(saved.map(({ fileName }) => photos.remove(fileName).catch(() => undefined)))
-        } catch (error) {
-          await Promise.all(saved.map(({ fileName }) => photos.remove(fileName).catch(() => undefined)))
-          if (error instanceof Error && error.message === 'idempotency_conflict') throw new PhotoSearchError('idempotency_conflict', 'Этот идентификатор уже использован для другого запроса.')
-          throw error
-        }
+        const result = await repository.withUploads(async () => {
+          const saved: Array<{ id: string; fileName: string }> = []
+          try {
+            for (const photo of input.photos) saved.push({ id: randomUUID(), fileName: await photos.save(photo.bytes, photo.mediaType) })
+            const createdSearch = repository.createForConversation({ id: randomUUID(), clientRequestId, digest, expiresAt: now() + PHOTO_SEARCH_TTL_MS, question: text || null }, conversationId, saved)
+            if (!createdSearch.created) await Promise.all(saved.map(({ fileName }) => photos.remove(fileName).catch(() => undefined)))
+            return createdSearch
+          } catch (error) {
+            await Promise.all(saved.map(({ fileName }) => photos.remove(fileName).catch(() => undefined)))
+            if (error instanceof Error && error.message === 'idempotency_conflict') throw new PhotoSearchError('idempotency_conflict', 'Этот идентификатор уже использован для другого запроса.')
+            throw error
+          }
+        })
+        search = result.search
+        created = result.created
       }
       try {
         const result = assistant.repository.enqueuePhotoMessage(conversationId, {
@@ -306,6 +320,9 @@ export function createPhotoSearchService({ repository, photos, store, models, se
         if (known && activeRequest) return activeRequest.promise
         if (search.selection) {
           const candidate = search.description?.candidates.find((entry) => entry.id === search.selection?.candidateId)
+          if (candidate && !selectionMatchesAreCurrent(search.selection)) {
+            return await run(search, `refresh:${candidate.id}:${search.selection.query}`, (signal) => find(search, candidate, search.selection!.query, signal, searchQuestion(search.selection!.query, question ?? search.question)), requestSignal)
+          }
           if (question && candidate && !answerIsCurrent(search, candidate)) {
             return await run(search, `answer:${candidate.id}`, (signal) => search.answer ? find(search, candidate, search.selection!.query, signal, searchQuestion(search.selection!.query, question)) : generateAnswer(search, candidate, signal), requestSignal)
           }
@@ -342,6 +359,9 @@ export function createPhotoSearchService({ repository, photos, store, models, se
       if (!candidate) throw new PhotoSearchError('invalid_request', 'Выберите предмет из этого поиска.')
       const query = input.query ?? suggestedQuery(candidate)
       if (!pending.has(id) && search.selection?.candidateId === candidate.id && search.selection.query === query) {
+        if (!selectionMatchesAreCurrent(search.selection)) {
+          return run(search, `refresh:${candidate.id}:${query}`, (signal) => find(search, candidate, query, signal, searchQuestion(query, search.question)))
+        }
         if (search.question && !answerIsCurrent(search, candidate)) {
           return run(search, `answer:${candidate.id}`, (signal) => search.answer ? find(search, candidate, query, signal, searchQuestion(query, search.question)) : generateAnswer(search, candidate, signal))
         }

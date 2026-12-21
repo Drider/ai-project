@@ -117,6 +117,8 @@ describe('assistant photo messages', () => {
     expect(wrongConversation.status).toBe(404)
     const selected = await setupState.app.request(`/api/assistant/conversations/${conversation.id}/turns/${photoTurn.id}/photo-selection`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     expect(selected.status).toBe(202)
+    const usage = setupState.fixture.db.prepare("SELECT SUM(requests) AS total FROM ai_daily_usage WHERE user_id='owner'").get()
+    expect(usage).toEqual({ total: 1 })
     const selectionTurn = await selected.json() as { id: string }
     const replay = await setupState.app.request(`/api/assistant/conversations/${conversation.id}/turns/${photoTurn.id}/photo-selection`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     expect(replay.status).toBe(200)
@@ -128,4 +130,46 @@ describe('assistant photo messages', () => {
     expect(chosen).toMatchObject({ state: 'results', selectedId: candidateId })
     expect(setupState.vision.doGenerateCalls).toHaveLength(1)
   })
+})
+
+it('keeps every in-flight chat upload during a cleanup sweep', async () => {
+  const { createPhotoSearchCleanup } = await import('../photo-search/cleanup.ts')
+  const { fixture, photos, photoRepository, service } = await setup()
+  const conversation = fixture.repository.createConversation()
+  const save = photos.save.bind(photos)
+  let saves = 0
+  photos.save = async (data, type) => {
+    const name = await save(data, type)
+    if (++saves === 1) await createPhotoSearchCleanup(photoRepository, photos).run()
+    return name
+  }
+  const input = { bytes: jpeg, mediaType: 'image/jpeg' as const }
+  const result = await service.enqueueAssistantPhotoMessage(conversation.id, {
+    clientRequestId: randomUUID(), text: '', photos: [input, input],
+  })
+  expect(result.kind).toBe('accepted')
+  const message = fixture.repository.getConversation(conversation.id)?.events[0]?.part
+  if (message?.type !== 'photo_message') throw new Error('expected_photo_message')
+  expect(message.photoIds).toHaveLength(2)
+  for (const id of message.photoIds) {
+    await expect(service.readPhoto(message.searchId, id)).resolves.toMatchObject({ mediaType: 'image/jpeg' })
+  }
+})
+
+it('removes a saved first frame when saving the next frame fails', async () => {
+  const { fixture, photos, service } = await setup()
+  const conversation = fixture.repository.createConversation()
+  const save = photos.save.bind(photos)
+  let saves = 0
+  photos.save = async (data, type) => {
+    if (++saves === 2) throw new Error('disk_write_failed')
+    return save(data, type)
+  }
+
+  await expect(service.enqueueAssistantPhotoMessage(conversation.id, {
+    clientRequestId: randomUUID(), text: '',
+    photos: [{ bytes: jpeg, mediaType: 'image/jpeg' }, { bytes: jpeg, mediaType: 'image/jpeg' }],
+  })).rejects.toThrow('disk_write_failed')
+
+  await expect(photos.listNames()).resolves.toEqual([])
 })

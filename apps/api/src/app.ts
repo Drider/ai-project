@@ -61,7 +61,7 @@ export function createApp(deps: AppDeps) {
     .route('/', createItemRoutes(deps.store, deps.photos))
     .route('/', createItemPhotoRoutes(deps.store, deps.photos))
     .route('/', createPhotoRoutes(deps.store, deps.photos))
-    .route('/', createStorageRoutes(deps.photos, deps.photoWarningBytes))
+    .route('/', createStorageRoutes(deps.photos, deps.photoWarningBytes, deps.photoSearch?.photos))
     .route('/', createAskRoutes(deps.store, searchInventory, deps.admission))
     .route('/', createAssistantRoutes({
       ...deps.assistant,

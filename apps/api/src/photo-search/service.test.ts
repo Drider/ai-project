@@ -322,3 +322,49 @@ it('отклоняет уже отменённый запрос до списа�
     expect(db.prepare('SELECT coalesce(sum(requests), 0) as n FROM ai_daily_usage').get()).toEqual({ n: 0 })
   } finally { db.close(); await rm(dir, { recursive: true, force: true }) }
 })
+
+it('repeats a selection without a question when the matched item was deleted', async () => {
+  const db = openDatabase(':memory:')
+  try {
+    const store = createStore(db)
+    const place = store.createPlace({ name: 'Коробка', location: 'Шкаф', hint: null })
+    const [old, replacement] = store.addItems(place.id, [
+      { name: 'Ключ', details: null }, { name: 'Ключ запасной', details: null },
+    ])!
+    const repository = createPhotoSearchRepository(db)
+    repository.create({ id: 'search', clientRequestId: 'request', digest: 'digest', expiresAt: Date.now() + 60_000 })
+    const candidate = { id: 'key', name: 'Ключ', details: null, photoIndexes: [0] }
+    repository.describe('search', { candidates: [candidate], primaryId: candidate.id })
+    repository.select('search', { candidateId: candidate.id, query: candidate.name,
+      matches: [{ placeId: place.id, itemIds: [old!.id], confidence: 'exact' }] })
+    store.deleteItem(old!.id)
+    const vision = new MockLanguageModelV4()
+    const searchInventory = vi.fn().mockResolvedValue([{ place, photoIds: [], items: [replacement], confidence: 'possible' }])
+    const service = createPhotoSearchService({ repository, store, photos: createPhotoStorage('/unused'),
+      models: { vision, text: vision }, searchInventory })
+    const result = await service.select('search', { candidateId: candidate.id, query: candidate.name })
+    expect(result.matches[0]?.items[0]?.id).toBe(replacement!.id)
+    expect(vision.doGenerateCalls).toHaveLength(0)
+  } finally { db.close() }
+})
+
+it('cancels the refreshed lookup on a repeated upload after the previous hit disappears', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gde-repeat-abort-'))
+  const db = openDatabase(':memory:')
+  try {
+    const store = createStore(db)
+    const place = store.createPlace({ name: 'Коробка', location: 'Шкаф', hint: null })
+    const item = store.addItems(place.id, [{ name: 'Ключ', details: null }])![0]!
+    const vision = visionReturning({ candidates: [{ name: 'Ключ', details: null, photoIndexes: [0] }], primaryIndex: 0 })
+    const controller = new AbortController()
+    const searchInventory = vi.fn()
+      .mockResolvedValueOnce([{ place, photoIds: [], items: [item], confidence: 'exact' }])
+      .mockImplementationOnce(async () => { controller.abort(); return [] })
+    const service = createPhotoSearchService({ repository: createPhotoSearchRepository(db),
+      photos: createPhotoStorage(dir), store, models: { vision, text: vision }, searchInventory })
+    const input = [{ bytes, mediaType: 'image/jpeg' as const }]
+    await service.create('cancel-on-repeat', input)
+    store.deleteItem(item.id)
+    await expect(service.create('cancel-on-repeat', input, null, controller.signal)).rejects.toMatchObject({ kind: 'timeout' })
+  } finally { db.close(); await rm(dir, { recursive: true, force: true }) }
+})

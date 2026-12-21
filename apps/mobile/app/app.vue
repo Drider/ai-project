@@ -6,7 +6,7 @@ import type { RestoredAssistantPhoto, RestoredQuickSearchPhoto } from './utils/c
 
 const restoredCapture = useState<{ placeId: number; photo: Blob } | null>('restored-camera-photo', () => null)
 const restoredSearchPhoto = useState<RestoredQuickSearchPhoto | null>('restored-quick-search-photo', () => null)
-const restoredAssistantPhoto = useState<(RestoredAssistantPhoto & { conversationId: string }) | null>('restored-assistant-photo', () => null)
+const restoredAssistantPhoto = useState<RestoredAssistantPhoto | null>('restored-assistant-photo', () => null)
 const router = useRouter()
 let restoredListener: PluginListenerHandle | null = null
 
@@ -20,7 +20,7 @@ onMounted(async () => {
         restoredSearchPhoto.value = { photo: restored.photo, target: restored.target }
         await router.replace('/')
       } else if (restored.kind === 'assistant') {
-        restoredAssistantPhoto.value = { photo: restored.photo, target: restored.target, conversationId: restored.target.conversationId }
+        restoredAssistantPhoto.value = restored
         await router.replace(`/assistant/${encodeURIComponent(restored.target.conversationId)}`)
       } else {
         restoredCapture.value = { placeId: restored.placeId, photo: restored.photo }

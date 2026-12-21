@@ -6,13 +6,14 @@ const props = defineProps<{ state: AssistantSessionState; takePhoto?: (target: {
 const emit = defineEmits<{ send: [text: string]; sendPhotos: [text: string, photos: Blob[]]; selectPhotoCandidate: [turnId: string, candidateId: string]; photoConsumed: []; decide: [actionId: string, decision: 'confirm' | 'reject']; loadEarlier: []; retry: []; refresh: []; retryInterrupted: []; delete: [] }>()
 const draft = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+const cameraInput = ref<HTMLInputElement | null>(null)
 const photos = shallowRef<Array<{ blob: Blob; url: string }>>([])
 const photoError = ref('')
 const cameraBusy = ref(false)
 const busy = computed(() => props.state.activeTurn?.status === 'queued' || props.state.activeTurn?.status === 'running')
 const interrupted = computed(() => {
   const notice = [...props.state.events].reverse().find((event) => event.part.type === 'notice' && event.part.code === 'turn_interrupted')
-  const lastUser = [...props.state.events].reverse().find((event) => event.part.type === 'user_message')
+  const lastUser = [...props.state.events].reverse().find((event) => event.part.type === 'user_message' || event.part.type === 'photo_message')
   return !!notice?.turnId && lastUser?.turnId === notice.turnId
 })
 const actionEvents = computed(() => {
@@ -56,12 +57,18 @@ async function takeCameraPhoto(): Promise<void> {
     finally { cameraBusy.value = false }
     return
   }
-  openGallery()
+  openCamera()
 }
 function openGallery(): void {
   const picker = fileInput.value
   if (!picker || busy.value || props.state.pendingAction || props.state.sending) return
   picker.multiple = true
+  picker.value = ''
+  picker.click()
+}
+function openCamera(): void {
+  const picker = cameraInput.value
+  if (!picker || busy.value || props.state.pendingAction || props.state.sending) return
   picker.value = ''
   picker.click()
 }
@@ -104,7 +111,7 @@ onBeforeUnmount(() => photos.value.forEach(({ url }) => URL.revokeObjectURL(url)
         <button class="assistant-button" type="button" :disabled="busy || !!state.pendingAction" @click="emit('delete')">Удалить диалог</button>
       </div>
     </header>
-    <div v-if="state.error" class="assistant-error" role="alert"><p>{{ state.error }}</p><button class="assistant-button" type="button" @click="emit('retry')">Повторить</button></div>
+    <div v-if="state.error" class="assistant-error" role="alert"><p>{{ state.error }}</p><button class="assistant-button" type="button" @click="interrupted ? emit('retryInterrupted') : emit('retry')">{{ interrupted ? 'Повторить отправку' : 'Повторить' }}</button></div>
     <p v-if="busy" class="assistant-working" role="status">Помощник обрабатывает запрос…</p>
     <p v-if="interrupted" class="assistant-error" role="alert">Предыдущий ход прервался при перезапуске.<button class="assistant-button" type="button" @click="emit('retryInterrupted')">Продолжить запрос</button></p>
     <section class="assistant-thread" aria-label="История диалога" aria-live="polite">
@@ -125,9 +132,10 @@ onBeforeUnmount(() => photos.value.forEach(({ url }) => URL.revokeObjectURL(url)
       </div>
       <p v-if="photoError" class="assistant-error" role="alert">{{ photoError }}</p>
       <input ref="fileInput" class="assistant-photo-input" type="file" accept="image/jpeg,image/png,image/webp" multiple @change="onFiles">
+      <input ref="cameraInput" class="assistant-photo-input" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" @change="onFiles">
       <div class="assistant-composer__footer">
         <span class="muted">{{ state.pendingAction ? 'Сначала решите, применять ли изменение.' : busy ? 'Дождитесь ответа на текущий запрос.' : photos.length ? `${photos.length} из 3 снимков` : 'Можно добавить до трёх снимков.' }}</span>
-        <div class="assistant-composer__buttons"><button class="assistant-button" type="button" :disabled="photos.length >= 3 || busy || !!state.pendingAction || state.sending" @click="openGallery">Выбрать фото</button><button v-if="takePhoto" class="assistant-button" type="button" :disabled="photos.length >= 3 || busy || !!state.pendingAction || state.sending || cameraBusy" @click="takeCameraPhoto">{{ cameraBusy ? 'Открываю…' : 'Камера' }}</button><button class="assistant-button assistant-button--primary" type="submit" :disabled="(!draft.trim() && !photos.length) || busy || !!state.pendingAction || state.sending">{{ state.sending ? 'Отправляю…' : 'Отправить' }}</button></div>
+        <div class="assistant-composer__buttons"><button class="assistant-button" type="button" :disabled="photos.length >= 3 || busy || !!state.pendingAction || state.sending" @click="openGallery">Выбрать фото</button><button class="assistant-button" type="button" :disabled="photos.length >= 3 || busy || !!state.pendingAction || state.sending || cameraBusy" @click="takeCameraPhoto">{{ cameraBusy ? 'Открываю…' : 'Камера' }}</button><button class="assistant-button assistant-button--primary" type="submit" :disabled="(!draft.trim() && !photos.length) || busy || !!state.pendingAction || state.sending">{{ state.sending ? 'Отправляю…' : 'Отправить' }}</button></div>
       </div>
     </form>
   </main>

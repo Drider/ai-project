@@ -5,6 +5,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import Database from 'better-sqlite3'
 
+const CURRENT_SCHEMA_VERSION = 9
+
+function hasTable(db: Database.Database, table: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table))
+}
+
 export interface BackupSummary {
   path: string
   integrity: 'ok'
@@ -24,21 +30,39 @@ export function verifyDatabaseBackup(path: string): BackupSummary {
   try {
     const integrity = db.pragma('integrity_check', { simple: true }) as string
     if (integrity !== 'ok') throw new Error('backup_integrity_failed')
-    const count = (table: string) => {
+    const userVersion = db.pragma('user_version', { simple: true }) as number
+    if (userVersion < 1 || userVersion > CURRENT_SCHEMA_VERSION) throw new Error('backup_schema_invalid')
+    const requiredTables = [
+      'places', 'items',
+      ...(userVersion >= 2 ? ['assistant_conversations', 'assistant_turns', 'assistant_events', 'assistant_actions', 'rag_generations', 'rag_documents', 'rag_embeddings', 'rag_jobs'] : []),
+      ...(userVersion >= 3 ? ['ai_daily_usage', 'ai_attempts'] : []),
+      ...(userVersion >= 4 ? ['photo_searches', 'photo_search_files', 'photo_search_attachments'] : []),
+      ...(userVersion >= 6 ? ['assistant_conversation_photos'] : []),
+      ...(userVersion >= 7 ? ['item_photos', 'photo_item_actions'] : []),
+      ...(userVersion >= 8 ? ['photo_file_deletions'] : []),
+    ]
+    for (const table of requiredTables) {
+      if (!hasTable(db, table)) throw new Error('backup_schema_invalid')
+    }
+    const count = (table: string, required = false) => {
       if (!/^[a-z_]+$/u.test(table)) throw new Error('invalid_table')
+      if (!hasTable(db, table)) {
+        if (required) throw new Error('backup_schema_invalid')
+        return 0
+      }
       return Number((db.prepare('SELECT COUNT(*) AS count FROM ' + table).get() as { count: number }).count)
     }
     return {
       path: resolve(path),
       integrity: 'ok',
-      userVersion: db.pragma('user_version', { simple: true }) as number,
+      userVersion,
       places: count('places'),
       items: count('items'),
-      photos: count('photos'),
+      photos: count('photos', true),
       conversations: count('assistant_conversations'),
       events: count('assistant_events'),
       actions: count('assistant_actions'),
-      conversationPhotos: count('assistant_conversation_photos'),
+      conversationPhotos: userVersion >= 6 ? count('assistant_conversation_photos', true) : 0,
       conversationPhotosPath: resolve(path + '.photo-search-files'),
     }
   } finally { db.close() }
@@ -47,18 +71,27 @@ export function verifyDatabaseBackup(path: string): BackupSummary {
 function removeTemporaryPhotoSearches(path: string): string[] {
   const db = new Database(path, { fileMustExist: true })
   try {
-    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'photo_searches'").get()) return []
+    const userVersion = db.pragma('user_version', { simple: true }) as number
+    if (userVersion < 4 || !hasTable(db, 'photo_searches')) return []
+    const hasConversationPhotos = userVersion >= 6 && hasTable(db, 'assistant_conversation_photos')
+    const hasPhotoActions = userVersion >= 7 && hasTable(db, 'photo_item_actions')
+    db.pragma('foreign_keys = ON')
     db.pragma('secure_delete = ON')
     db.transaction(() => {
-      db.exec(`
-        DELETE FROM photo_item_actions WHERE conversation_id IS NULL;
-        DELETE FROM photo_searches WHERE continued_conversation_id IS NULL;
-        DELETE FROM photo_search_files
-          WHERE id NOT IN (SELECT photo_id FROM assistant_conversation_photos)
-            AND id NOT IN (SELECT photo_id FROM photo_search_attachments);
-      `)
+      if (hasPhotoActions) db.exec('DELETE FROM photo_item_actions WHERE conversation_id IS NULL;')
+      if (hasConversationPhotos) {
+        db.exec(`
+          DELETE FROM photo_searches WHERE continued_conversation_id IS NULL;
+          DELETE FROM photo_search_files
+            WHERE id NOT IN (SELECT photo_id FROM assistant_conversation_photos)
+              AND id NOT IN (SELECT photo_id FROM photo_search_attachments);
+        `)
+      } else {
+        db.exec('DELETE FROM photo_search_attachments; DELETE FROM photo_searches; DELETE FROM photo_search_files;')
+      }
     })()
     db.exec('VACUUM')
+    if (!hasConversationPhotos) return []
     return (db.prepare('SELECT DISTINCT f.file_name FROM photo_search_files f JOIN assistant_conversation_photos p ON p.photo_id=f.id ORDER BY f.file_name').all() as { file_name: string }[]).map(({ file_name }) => file_name)
   } finally { db.close() }
 }

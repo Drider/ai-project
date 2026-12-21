@@ -332,3 +332,27 @@ describe('photo item actions', () => {
     expect(await fixture.itemPhotos.listNames()).toHaveLength(0)
   })
 })
+
+it('blocks deletion when an expired preview precedes a live one', async () => {
+  const f = await setup()
+  const start = Date.parse('2026-12-20T09:00:00Z')
+  const result = f.searches.continueSearch(f.search.id, start, () =>
+    f.assistantRepository.createConversationFromPhotoSearch({
+      type: 'photo_search', searchId: f.search.id, photoIds: f.storedPhotos.map(({ id }) => id),
+      candidates: [f.candidate], state: 'results', selectedId: f.candidate.id,
+      query: 'Щипцы', question: null, answer: null, matches: [],
+    }).id)
+  if (result.kind !== 'created') throw new Error('expected_conversation')
+  const id = result.conversationId
+  const first = await f.actions.preparePhotoAction(f.search.id, f.input(), id)
+  f.setNow(start + 30 * 60_000 + 1)
+  const second = await f.actions.preparePhotoAction(f.search.id, f.input(), id)
+  expect(second.status).toBe('pending')
+  expect(f.assistantRepository.deleteConversation(id)).toBe('pending_confirmation')
+  expect(f.assistantRepository.getConversation(id)?.pendingAction?.id).toBe(second.id)
+  expect(f.assistantRepository.enqueueMessage(id, { clientRequestId: randomUUID(), text: 'Продолжить' })).toMatchObject({ kind: 'blocked', code: 'pending_confirmation' })
+  const expiredEvents = f.assistantRepository.getConversation(id)?.events.filter(({ part }) => part.type === 'action' && part.actionId === first.id && part.state?.status === 'expired')
+  expect(expiredEvents).toHaveLength(1)
+  await f.actions.decidePhotoAction(second.id, 'reject', id)
+  expect(f.assistantRepository.deleteConversation(id)).toBe('deleted')
+})

@@ -36,7 +36,21 @@ docker compose start api
 docker compose run --rm --no-deps api node scripts/backup-database.ts --verify /data/backups/<backup-file>.sqlite
 ```
 
-Перед восстановлением остановите API, сохраните текущую БД и фото отдельно, восстановите SQLite-файл и его каталог `.photo-search-files` в `DATA_DIR/backups`, затем скопируйте содержимое каталога рядом с backup в `DATA_DIR/photo-search-files`, а постоянные фото — в `DATA_DIR/photos`. Проверьте права пользователя `node` и запустите API. Затем проверьте `integrity_check`, `/api/health`, количество инвентаря, фото и историю диалогов. Сначала выполните пробное восстановление в отдельный `DATA_DIR`; не перезаписывайте единственную копию.
+Перед восстановлением остановите API и сохраните текущую БД вместе с каталогами фото отдельно. Подготовьте пустой `DATA_DIR` для восстановления: сервер открывает активную базу как `DATA_DIR/inventory.sqlite`, поэтому файл из `DATA_DIR/backups` нужно установить под этим именем, а не оставлять только в каталоге резервных копий. Сначала проверьте файл через `--verify`, затем скопируйте его в чистый каталог и восстановите рядом каталоги фото именно из того же снимка:
+
+```sh
+backup_file='./backup/database/<backup-file>.sqlite'
+mkdir -p ./restore-data/photos ./restore-data/photo-search-files
+cp "$backup_file" ./restore-data/inventory.sqlite
+if [ -d "$backup_file.photo-search-files" ]; then
+  cp -a "$backup_file.photo-search-files"/. ./restore-data/photo-search-files/
+fi
+if [ -d ./backup/photos ]; then
+  cp -a ./backup/photos/. ./restore-data/photos/
+fi
+```
+
+Каталог `.photo-search-files` рядом с backup может отсутствовать, если в снимке нет фото диалогов. Не копируйте в чистый каталог старые `inventory.sqlite-wal`, `inventory.sqlite-shm` или прежние каталоги фото: состояние БД и файлов должно происходить из одного снимка. Настройте сервис использовать восстановленный каталог как `DATA_DIR`, проверьте права пользователя `node` и только затем запускайте API. После запуска проверьте `integrity_check`, `/api/health`, количество инвентаря, фото и историю диалогов. Сначала выполните пробное восстановление в отдельный `DATA_DIR`; не перезаписывайте единственную копию.
 
 ## Переиндексация и диагностика
 

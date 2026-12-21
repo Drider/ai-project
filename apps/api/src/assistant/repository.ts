@@ -52,7 +52,7 @@ export interface AssistantRepository {
   getContext(conversationId: string, turnId: string, maxTurns: number): ContextHistory
   enqueueMessage(id: string, input: SendMessageInput, beforeAccept?: () => { allowed: boolean; resetAt: string }): EnqueueResult
   enqueuePhotoMessage(id: string, input: EnqueuePhotoMessageInput, beforeAccept?: () => { allowed: boolean; resetAt: string }): EnqueueResult
-  enqueuePhotoSelection(id: string, sourceTurnId: string, input: EnqueuePhotoSelectionInput, beforeAccept?: () => { allowed: boolean; resetAt: string }): EnqueueResult | { kind: 'invalid_selection' }
+  enqueuePhotoSelection(id: string, sourceTurnId: string, input: EnqueuePhotoSelectionInput): EnqueueResult | { kind: 'invalid_selection' }
   getPhotoSearchEvent(conversationId: string, turnId: string): Extract<AssistantEventPart, { type: 'photo_search' }> | null
   getTurn(id: string): TurnView | null
   expireQueuedTurns(): number
@@ -190,33 +190,72 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
     return db.prepare('SELECT id, conversation_id, status, activity, error_json FROM assistant_turns WHERE id=?').get(turnId) as TurnRow | undefined
   }
 
-  function getPendingAction(conversationId: string): ActionRow | undefined {
-    return db.prepare("SELECT id, conversation_id, turn_id, spec_json, status, created_at, expires_at, preview_json, receipt_json, error_json FROM assistant_actions WHERE conversation_id=? AND status='pending' ORDER BY created_at LIMIT 1")
-      .get(conversationId) as ActionRow | undefined
+  function getPendingAction(conversationId: string, now: string): ActionRow | undefined {
+    return db.prepare("SELECT id, conversation_id, turn_id, spec_json, status, created_at, expires_at, preview_json, receipt_json, error_json FROM assistant_actions WHERE conversation_id=? AND status='pending' AND expires_at>? ORDER BY created_at LIMIT 1")
+      .get(conversationId, now) as ActionRow | undefined
   }
 
-  function getPendingPhotoAction(conversationId: string): PhotoItemActionView | null {
-    const row = db.prepare("SELECT id, conversation_id, status, created_at, expires_at, preview_json, receipt_json, error_json FROM photo_item_actions WHERE conversation_id=? AND status='pending' ORDER BY created_at LIMIT 1")
-      .get(conversationId) as PhotoActionRow | undefined
-    if (!row) return null
-    if (row.expires_at <= clock.now()) {
-      const now = clock.now()
-      db.prepare("UPDATE photo_item_actions SET status='expired', receipt_json=?, error_json=?, updated_at=? WHERE id=? AND status='pending'")
-        .run(stableJson({ decision: 'expired' }), stableJson({ code: 'action_expired', message: 'Срок подтверждения истёк. Подготовьте изменение заново.' }), now, row.id)
-      const current = db.prepare('SELECT id, conversation_id, status, created_at, expires_at, preview_json, receipt_json, error_json FROM photo_item_actions WHERE id=?').get(row.id) as PhotoActionRow
-      appendEvent(conversationId, null, { type: 'action', actionId: row.id, state: toPhotoAction(current) })
-      db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(now, conversationId)
-      return null
-    }
-    return toPhotoAction(row)
+  function getPendingPhotoAction(conversationId: string, now: string): PhotoItemActionView | null {
+    const row = db.prepare("SELECT id, conversation_id, status, created_at, expires_at, preview_json, receipt_json, error_json FROM photo_item_actions WHERE conversation_id=? AND status='pending' AND expires_at>? ORDER BY created_at LIMIT 1")
+      .get(conversationId, now) as PhotoActionRow | undefined
+    return row ? toPhotoAction(row) : null
   }
 
-  function appendEvent(conversationId: string, turnId: string | null, part: AssistantEventPart): void {
+  function appendEvent(conversationId: string, turnId: string | null, part: AssistantEventPart, createdAt = clock.now()): void {
     const sequence = (db.prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence FROM assistant_events WHERE conversation_id=?')
       .get(conversationId) as { sequence: number }).sequence
     const toolCallId = part.type === 'tool_call' || part.type === 'tool_result' ? part.toolCallId : null
     db.prepare('INSERT INTO assistant_events (id, conversation_id, turn_id, sequence, type, tool_call_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(randomUUID(), conversationId, turnId, sequence, part.type, toolCallId, stableJson(part), clock.now())
+      .run(randomUUID(), conversationId, turnId, sequence, part.type, toolCallId, stableJson(part), createdAt)
+  }
+
+  function createCompletedPhotoSearchTurn(conversationId: string, searchId: string, now: string): string {
+    const id = randomUUID()
+    const input = { kind: 'continued_photo_search', searchId }
+    const clientRequestId = `continued-photo-search:${searchId}`
+    const requestHash = createHash('sha256').update(stableJson(input)).digest('hex')
+    db.prepare(`INSERT INTO assistant_turns (id, conversation_id, client_request_id, request_hash, input_json, status, activity, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'completed', NULL, ?, ?)`).run(id, conversationId, clientRequestId, requestHash, stableJson(input), now, now)
+    return id
+  }
+
+  function linkLegacyChooseEvents(conversationId: string, now: string): void {
+    const events = db.prepare("SELECT id, payload_json FROM assistant_events WHERE conversation_id=? AND type='photo_search' AND turn_id IS NULL ORDER BY sequence")
+      .all(conversationId) as { id: string; payload_json: string }[]
+    for (const event of events) {
+      let part: AssistantEventPart
+      try { part = assistantEventPart.parse(JSON.parse(event.payload_json)) }
+      catch { continue }
+      if (part.type !== 'photo_search' || part.state !== 'choose') continue
+      const photoSearchPart = part
+      let searchId = photoSearchPart.searchId
+      if (!searchId) {
+        if (!photoSearchPart.photoIds.length || new Set(photoSearchPart.photoIds).size !== photoSearchPart.photoIds.length) continue
+        const ownedPhotoIds = new Set((db.prepare('SELECT photo_id FROM assistant_conversation_photos WHERE conversation_id=?')
+          .all(conversationId) as { photo_id: string }[]).map(({ photo_id }) => photo_id))
+        if (photoSearchPart.photoIds.some((photoId) => !ownedPhotoIds.has(photoId))) continue
+        const linkedSearches = db.prepare('SELECT id, description FROM photo_searches WHERE continued_conversation_id=? AND description IS NOT NULL')
+          .all(conversationId) as { id: string; description: string }[]
+        const candidates = linkedSearches.filter((search) => {
+          try {
+            const description = JSON.parse(search.description) as { candidates?: unknown }
+            if (!Array.isArray(description.candidates) || stableJson(description.candidates) !== stableJson(photoSearchPart.candidates)) return false
+            const attachedPhotoIds = (db.prepare('SELECT photo_id FROM photo_search_attachments WHERE search_id=? ORDER BY position')
+              .all(search.id) as { photo_id: string }[]).map(({ photo_id }) => photo_id)
+            return !attachedPhotoIds.length || stableJson(attachedPhotoIds) === stableJson(photoSearchPart.photoIds)
+          } catch { return false }
+        })
+        if (candidates.length !== 1) continue
+        searchId = candidates[0]!.id
+        const recoveredPart = assistantEventPart.parse({ ...photoSearchPart, searchId })
+        db.prepare('UPDATE assistant_events SET payload_json=? WHERE id=? AND conversation_id=? AND turn_id IS NULL')
+          .run(stableJson(recoveredPart), event.id, conversationId)
+      }
+      const source = db.prepare('SELECT continued_conversation_id FROM photo_searches WHERE id=?').get(searchId) as { continued_conversation_id: string | null } | undefined
+      if (source?.continued_conversation_id !== conversationId) continue
+      const turnId = createCompletedPhotoSearchTurn(conversationId, searchId, now)
+      db.prepare('UPDATE assistant_events SET turn_id=? WHERE id=? AND conversation_id=? AND turn_id IS NULL').run(turnId, event.id, conversationId)
+    }
   }
 
   function toSummary(row: ConversationRow): ConversationSummary {
@@ -226,14 +265,31 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
     })
   }
 
-  function expirePendingAction(action: ActionRow): void {
-    const now = clock.now()
-    db.prepare("UPDATE assistant_actions SET status='expired', updated_at=? WHERE id=? AND status='pending' AND expires_at<=?").run(now, action.id, now)
+  function expirePendingAction(action: ActionRow, now: string): void {
+    const changed = db.prepare("UPDATE assistant_actions SET status='expired', updated_at=? WHERE id=? AND status='pending' AND expires_at<=?").run(now, action.id, now)
+    if (!changed.changes) return
     db.prepare("UPDATE assistant_turns SET status='completed', activity=NULL, updated_at=? WHERE id=? AND status='awaiting_confirmation'").run(now, action.turn_id)
     appendEvent(action.conversation_id, action.turn_id, {
       type: 'notice', code: 'action_expired', text: 'Срок подтверждения истёк. Подготовьте изменение заново.',
     })
     db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(now, action.conversation_id)
+  }
+
+  function expirePendingConfirmations(conversationId: string, now: string): void {
+    const actions = db.prepare("SELECT id, conversation_id, turn_id, spec_json, status, created_at, expires_at, preview_json, receipt_json, error_json FROM assistant_actions WHERE conversation_id=? AND status='pending' AND expires_at<=? ORDER BY created_at")
+      .all(conversationId, now) as ActionRow[]
+    for (const action of actions) expirePendingAction(action, now)
+
+    const photoActions = db.prepare("SELECT id, conversation_id, status, created_at, expires_at, preview_json, receipt_json, error_json FROM photo_item_actions WHERE conversation_id=? AND status='pending' AND expires_at<=? ORDER BY created_at")
+      .all(conversationId, now) as PhotoActionRow[]
+    for (const action of photoActions) {
+      const changed = db.prepare("UPDATE photo_item_actions SET status='expired', receipt_json=?, error_json=?, updated_at=? WHERE id=? AND status='pending' AND expires_at<=?")
+        .run(stableJson({ decision: 'expired' }), stableJson({ code: 'action_expired', message: 'Срок подтверждения истёк. Подготовьте изменение заново.' }), now, action.id, now)
+      if (!changed.changes) continue
+      const current = db.prepare('SELECT id, conversation_id, status, created_at, expires_at, preview_json, receipt_json, error_json FROM photo_item_actions WHERE id=?').get(action.id) as PhotoActionRow
+      appendEvent(conversationId, null, { type: 'action', actionId: action.id, state: toPhotoAction(current) })
+      db.prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?').run(now, conversationId)
+    }
   }
 
   function expireQueuedTurns(): number {
@@ -273,7 +329,8 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
       db.transaction(() => {
         db.prepare('INSERT INTO assistant_conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
           .run(id, title, now, now)
-        appendEvent(id, null, validated)
+        const turnId = createCompletedPhotoSearchTurn(id, validated.searchId ?? randomUUID(), now)
+        appendEvent(id, turnId, validated, now)
       }).immediate()
       return toSummary(db.prepare(`${conversationsSelect} WHERE c.id=?`).get(id) as ConversationRow)
     },
@@ -296,7 +353,11 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
       }
     },
     getConversation(id, page = {}) {
-      getPendingPhotoAction(id)
+      const now = clock.now()
+      db.transaction(() => {
+        expirePendingConfirmations(id, now)
+        linkLegacyChooseEvents(id, now)
+      }).immediate()
       const row = db.prepare(`${conversationsSelect} WHERE c.id=?`).get(id) as ConversationRow | undefined
       if (!row) return null
       const limit = pageSize(page.limit)
@@ -396,11 +457,11 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
     deleteConversation(id) {
       return db.transaction((): 'deleted' | 'not_found' | 'busy' | 'pending_confirmation' => {
         if (!db.prepare('SELECT 1 FROM assistant_conversations WHERE id=?').get(id)) return 'not_found'
-        if (db.prepare("SELECT 1 FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)) return 'busy'
         const now = clock.now()
-        db.prepare("UPDATE assistant_actions SET status='expired', updated_at=? WHERE conversation_id=? AND status='pending' AND expires_at<=?").run(now, id, now)
-        if (db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' LIMIT 1").get(id)) return 'pending_confirmation'
-        if (getPendingPhotoAction(id)) return 'pending_confirmation'
+        expirePendingConfirmations(id, now)
+        if (db.prepare("SELECT 1 FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)) return 'busy'
+        if (db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' AND expires_at>? LIMIT 1").get(id, now)) return 'pending_confirmation'
+        if (getPendingPhotoAction(id, now)) return 'pending_confirmation'
         db.prepare('DELETE FROM photo_item_actions WHERE conversation_id=?').run(id)
         db.prepare('DELETE FROM photo_searches WHERE continued_conversation_id=?').run(id)
         db.prepare('DELETE FROM assistant_conversations WHERE id=?').run(id)
@@ -411,6 +472,8 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
       const run = db.transaction((): EnqueueResult => {
         const conversation = db.prepare('SELECT id, title FROM assistant_conversations WHERE id=?').get(id) as { id: string; title: string } | undefined
         if (!conversation) throw new Error('conversation_not_found')
+        const now = clock.now()
+        expirePendingConfirmations(id, now)
         const requestHash = createHash('sha256').update(stableJson(input)).digest('hex')
         const existing = db.prepare('SELECT id, conversation_id, status, activity, error_json, request_hash FROM assistant_turns WHERE conversation_id=? AND client_request_id=?')
           .get(id, input.clientRequestId) as (TurnRow & { request_hash: string }) | undefined
@@ -419,10 +482,9 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
             ? { kind: 'replayed', turn: toTurn(existing) }
             : { kind: 'blocked', code: 'idempotency_conflict' }
         }
-        const pending = getPendingAction(id)
-        if (pending && pending.expires_at <= clock.now()) expirePendingAction(pending)
-        else if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
-        const pendingPhotoAction = getPendingPhotoAction(id)
+        const pending = getPendingAction(id, now)
+        if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
+        const pendingPhotoAction = getPendingPhotoAction(id, now)
         if (pendingPhotoAction) return { kind: 'blocked', code: 'pending_confirmation', action: pendingPhotoAction }
         const active = db.prepare("SELECT id FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)
         if (active) return { kind: 'blocked', code: 'conversation_busy' }
@@ -432,7 +494,6 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         if (admission && !admission.allowed) return { kind: 'blocked', code: 'request_limit', resetAt: admission.resetAt }
 
         const turnId = randomUUID()
-        const now = clock.now()
         db.prepare(`INSERT INTO assistant_turns (id, conversation_id, client_request_id, request_hash, input_json, status, activity, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?, ?)`)
           .run(turnId, id, input.clientRequestId, requestHash, stableJson(input), now, now)
@@ -448,6 +509,7 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
       const run = db.transaction((): EnqueueResult => {
         const conversation = db.prepare('SELECT id, title FROM assistant_conversations WHERE id=?').get(id) as { id: string; title: string } | undefined
         if (!conversation) throw new Error('conversation_not_found')
+        const now = clock.now()
         const search = db.prepare('SELECT digest, continued_conversation_id AS conversationId FROM photo_searches WHERE id=?')
           .get(input.searchId) as { digest: string; conversationId: string | null } | undefined
         if (!search || search.conversationId !== id || search.digest !== input.digest || input.photoIds.length < 1 || input.photoIds.length > 3 || new Set(input.photoIds).size !== input.photoIds.length) throw new Error('photo_message_attachment_mismatch')
@@ -460,10 +522,10 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         if (existing) return existing.request_hash === requestHash
           ? { kind: 'replayed', turn: toTurn(existing) }
           : { kind: 'blocked', code: 'idempotency_conflict' }
-        const pending = getPendingAction(id)
-        if (pending && pending.expires_at <= clock.now()) expirePendingAction(pending)
-        else if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
-        const pendingPhotoAction = getPendingPhotoAction(id)
+        expirePendingConfirmations(id, now)
+        const pending = getPendingAction(id, now)
+        if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
+        const pendingPhotoAction = getPendingPhotoAction(id, now)
         if (pendingPhotoAction) return { kind: 'blocked', code: 'pending_confirmation', action: pendingPhotoAction }
         if (db.prepare("SELECT id FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)) return { kind: 'blocked', code: 'conversation_busy' }
         const queued = (db.prepare("SELECT COUNT(*) AS count FROM assistant_turns WHERE status='queued'").get() as { count: number }).count
@@ -472,7 +534,6 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         if (admission && !admission.allowed) return { kind: 'blocked', code: 'request_limit', resetAt: admission.resetAt }
 
         const turnId = randomUUID()
-        const now = clock.now()
         const normalizedText = input.text.trim()
         const titleText = normalizedText || 'Поиск по фото'
         db.prepare(`INSERT INTO assistant_turns (id, conversation_id, client_request_id, request_hash, input_json, status, activity, created_at, updated_at)
@@ -485,7 +546,7 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
       }).immediate()
       return run
     },
-    enqueuePhotoSelection(id, sourceTurnId, input, beforeAccept) {
+    enqueuePhotoSelection(id, sourceTurnId, input) {
       const run = db.transaction((): EnqueueResult | { kind: 'invalid_selection' } => {
         const conversation = db.prepare('SELECT id FROM assistant_conversations WHERE id=?').get(id) as { id: string } | undefined
         if (!conversation) throw new Error('conversation_not_found')
@@ -501,18 +562,16 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         if (existing) return existing.request_hash === requestHash
           ? { kind: 'replayed', turn: toTurn(existing) }
           : { kind: 'blocked', code: 'idempotency_conflict' }
-        const pending = getPendingAction(id)
-        if (pending && pending.expires_at <= clock.now()) expirePendingAction(pending)
-        else if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
-        const pendingPhotoAction = getPendingPhotoAction(id)
+        const now = clock.now()
+        expirePendingConfirmations(id, now)
+        const pending = getPendingAction(id, now)
+        if (pending) return { kind: 'blocked', code: 'pending_confirmation', action: toAction(pending) }
+        const pendingPhotoAction = getPendingPhotoAction(id, now)
         if (pendingPhotoAction) return { kind: 'blocked', code: 'pending_confirmation', action: pendingPhotoAction }
         if (db.prepare("SELECT id FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(id)) return { kind: 'blocked', code: 'conversation_busy' }
         const queued = (db.prepare("SELECT COUNT(*) AS count FROM assistant_turns WHERE status='queued'").get() as { count: number }).count
         if (queued >= MAX_QUEUED_TURNS) return { kind: 'blocked', code: 'queue_full' }
-        const admission = beforeAccept?.()
-        if (admission && !admission.allowed) return { kind: 'blocked', code: 'request_limit', resetAt: admission.resetAt }
         const turnId = randomUUID()
-        const now = clock.now()
         const query = input.query?.trim() || null
         db.prepare(`INSERT INTO assistant_turns (id, conversation_id, client_request_id, request_hash, input_json, status, activity, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?, ?)`).run(turnId, id, input.clientRequestId, requestHash,
@@ -590,7 +649,8 @@ export function createAssistantRepository(db: Database.Database, clock: Reposito
         const rows = db.prepare("SELECT id, conversation_id FROM assistant_turns WHERE status='running' ORDER BY created_at").all() as { id: string; conversation_id: string }[]
         const now = clock.now()
         for (const row of rows) {
-          const pending = getPendingAction(row.conversation_id)
+          expirePendingConfirmations(row.conversation_id, now)
+          const pending = getPendingAction(row.conversation_id, now)
           if (pending) {
             db.prepare("UPDATE assistant_turns SET status='awaiting_confirmation', activity=NULL, updated_at=? WHERE id=?").run(now, row.id)
             continue

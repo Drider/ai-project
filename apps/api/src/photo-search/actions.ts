@@ -137,6 +137,20 @@ export function createPhotoActionService(options: {
     return value
   }
 
+  function hasPendingConversationAction(conversationId: string, now: string): boolean {
+    return Boolean(db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' AND expires_at>? UNION ALL SELECT 1 FROM photo_item_actions WHERE conversation_id=? AND status='pending' AND expires_at>? LIMIT 1")
+      .get(conversationId, now, conversationId, now))
+  }
+
+  function assertConversationCanPrepareAction(conversationId: string, now: string): void {
+    if (db.prepare("SELECT 1 FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(conversationId)) {
+      throw new PhotoActionError('conversation_busy', 'Дождитесь завершения текущего запроса в диалоге.')
+    }
+    if (hasPendingConversationAction(conversationId, now)) {
+      throw new PhotoActionError('pending_confirmation', 'Сначала подтвердите или отклоните подготовленное изменение.')
+    }
+  }
+
   return {
     async preparePhotoAction(searchId: string, unparsed: PhotoItemActionInput, conversationId?: string): Promise<PhotoItemActionView> {
       const input = photoItemActionInput.parse(unparsed)
@@ -220,14 +234,7 @@ export function createPhotoActionService(options: {
             if (raced.request_digest !== requestDigest) throw new PhotoActionError('idempotency_conflict', 'Идентификатор запроса уже использован для другого изменения.')
             return view(raced)
           }
-          if (conversationId) {
-            if (db.prepare("SELECT 1 FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(conversationId)) {
-              throw new PhotoActionError('conversation_busy', 'Дождитесь завершения текущего запроса в диалоге.')
-            }
-            const existingAction = db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' AND expires_at>? UNION ALL SELECT 1 FROM photo_item_actions WHERE conversation_id=? AND status='pending' AND expires_at>? LIMIT 1")
-              .get(conversationId, now, conversationId, now)
-            if (existingAction) throw new PhotoActionError('pending_confirmation', 'Сначала подтвердите или отклоните подготовленное изменение.')
-          }
+          if (conversationId) assertConversationCanPrepareAction(conversationId, now)
           db.prepare(`INSERT INTO photo_item_actions (id, client_request_id, request_digest, search_id, conversation_id,
             candidate_id, place_id, place_revision, item_id, item_revision, name, details, photo_ids_json, preview_json, status,
             expires_at, created_at, updated_at)
@@ -264,14 +271,7 @@ export function createPhotoActionService(options: {
           if (raced.request_digest !== requestDigest) throw new PhotoActionError('idempotency_conflict', 'Идентификатор запроса уже использован для другого изменения.')
           return view(raced)
         }
-        if (conversationId) {
-          if (db.prepare("SELECT 1 FROM assistant_turns WHERE conversation_id=? AND status IN ('queued','running') LIMIT 1").get(conversationId)) {
-            throw new PhotoActionError('conversation_busy', 'Дождитесь завершения текущего запроса в диалоге.')
-          }
-          const existingAction = db.prepare("SELECT 1 FROM assistant_actions WHERE conversation_id=? AND status='pending' AND expires_at>? UNION ALL SELECT 1 FROM photo_item_actions WHERE conversation_id=? AND status='pending' AND expires_at>? LIMIT 1")
-            .get(conversationId, now, conversationId, now)
-          if (existingAction) throw new PhotoActionError('pending_confirmation', 'Сначала подтвердите или отклоните подготовленное изменение.')
-        }
+        if (conversationId) assertConversationCanPrepareAction(conversationId, now)
         db.prepare(`INSERT INTO photo_item_actions (id, client_request_id, request_digest, search_id, conversation_id,
           candidate_id, place_id, place_revision, name, details, photo_ids_json, preview_json, status, expires_at, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`)

@@ -81,4 +81,29 @@ describe('AssistantConversation', () => {
     expect(wrapper.find('.assistant-composer__photos img').exists()).toBe(false)
     expect(wrapper.emitted('sendPhotos')).toBeUndefined()
   })
+
+  it('offers camera capture separately from multiple gallery selection', async () => {
+    const data = state()
+    data.pendingAction = null
+    data.conversation = { ...data.conversation!, pendingActionId: null }
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: data } })
+
+    expect(wrapper.find('input[type="file"][multiple]').exists()).toBe(true)
+    expect(wrapper.find('input[type="file"][capture="environment"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Камера')
+  })
+
+  it('offers retry for an interrupted photo message', async () => {
+    const data = state()
+    data.pendingAction = null
+    data.conversation = { ...data.conversation!, pendingActionId: null }
+    const turnId = randomUUID()
+    data.events = [
+      { id: randomUUID(), sequence: 1, conversationId: data.conversation.id, turnId, createdAt: '', part: { type: 'photo_message', searchId: randomUUID(), photoIds: [randomUUID()], text: 'Найди похожее', clientRequestId: randomUUID() } },
+      { id: randomUUID(), sequence: 2, conversationId: data.conversation.id, turnId, createdAt: '', part: { type: 'notice', code: 'turn_interrupted', text: 'Сервер перезапустился.' } },
+    ]
+    const wrapper = await mountSuspended(AssistantConversation, { props: { state: data } })
+
+    expect(wrapper.text()).toContain('Продолжить запрос')
+  })
 })

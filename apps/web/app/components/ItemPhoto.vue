@@ -27,7 +27,7 @@ async function load(): Promise<void> {
 }
 
 watch(() => [props.itemId, props.id], () => void load(), { immediate: true })
-onBeforeUnmount(release)
+onBeforeUnmount(() => { loadSequence++; release() })
 </script>
 
 <template>

@@ -166,3 +166,122 @@ describe('assistant conversation session', () => {
     session.dispose()
   })
 })
+
+it('allows retry after an undelivered selection and a successful refresh', async () => {
+  const sent: string[] = []
+  const session = createAssistantSession(fakeClient({
+    async selectAssistantPhotoCandidate(_id, _turnId, input) {
+      sent.push(input.clientRequestId)
+      if (sent.length === 1) throw Object.assign(new Error('offline'), { code: 'network' })
+      return turn(randomUUID(), 'completed')
+    },
+  }))
+  const source = randomUUID()
+  const candidate = randomUUID()
+  try {
+    await session.open(conversation().id)
+    await session.selectPhotoCandidate(source, candidate)
+    await session.refresh()
+    expect(session.state.selectingPhotoTurnId).toBeNull()
+    await session.selectPhotoCandidate(source, candidate)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toBe(sent[0])
+  } finally { session.dispose() }
+})
+
+it('shows a retryable attachment error when an interrupted photo cannot load', async () => {
+  const sourceTurnId = randomUUID()
+  const photoId = randomUUID()
+  const client = fakeClient({
+    async getConversation() { return page({ conversation: conversation('C'), events: [
+      event(1, { type: 'photo_message', searchId: randomUUID(), photoIds: [photoId], text: 'Где эта вещь?', clientRequestId: randomUUID() }, sourceTurnId),
+      event(2, { type: 'notice', code: 'turn_interrupted', text: 'Сервер перезапустился.' }, sourceTurnId),
+    ] }) },
+    async loadConversationPhoto() { throw new Error('attachment_missing') },
+  })
+  const session = createAssistantSession(client)
+  await session.open('C')
+
+  await expect(session.retryInterrupted()).resolves.toBeUndefined()
+
+  expect(session.state.error).toContain('сним')
+  session.dispose()
+})
+
+it('does not retry an interrupted photo after the conversation changes while loading', async () => {
+  const sourceTurnId = randomUUID()
+  const photoId = randomUUID()
+  const original = event(1, { type: 'photo_message', searchId: randomUUID(), photoIds: [photoId], text: '', clientRequestId: randomUUID() }, sourceTurnId)
+  const notice = event(2, { type: 'notice', code: 'turn_interrupted', text: 'Сервер перезапустился.' }, sourceTurnId)
+  let resolvePhoto!: (photo: Blob) => void
+  const sends: Array<{ clientRequestId: string; text: string; photos: Blob[] }> = []
+  const session = createAssistantSession(fakeClient({
+    async getConversation(id) { return id === 'C' ? page({ conversation: conversation('C'), events: [original, notice] }) : page({ conversation: conversation(id) }) },
+    async loadConversationPhoto() { return new Promise<Blob>((resolve) => { resolvePhoto = resolve }) },
+    async sendPhotoMessage(_id, input) { sends.push(input); return turn(randomUUID(), 'queued') },
+  }))
+  await session.open('C')
+  const retry = session.retryInterrupted()
+  await Promise.resolve()
+  await session.open('D')
+  resolvePhoto(new Blob(['frame'], { type: 'image/jpeg' }))
+  await retry
+
+  expect(sends).toHaveLength(0)
+  session.dispose()
+})
+
+it('reuses the same retry key when the interrupted photo POST and refresh both lose their responses', async () => {
+  const turnId = randomUUID()
+  const original = event(1, { type: 'photo_message', searchId: randomUUID(), photoIds: [randomUUID()], text: 'Фото', clientRequestId: randomUUID() }, turnId)
+  const notice = event(2, { type: 'notice', code: 'turn_interrupted', text: 'Перезапуск' }, turnId)
+  const ids: string[] = []
+  const network = () => Object.assign(new Error('offline'), { code: 'network' })
+  const session = createAssistantSession(fakeClient({
+    async getConversation() {
+      if (ids.length === 1) throw network()
+      return page({ events: [original, notice] })
+    },
+    async loadConversationPhoto() { return new Blob(['frame'], { type: 'image/jpeg' }) },
+    async sendPhotoMessage(_id, input) {
+      ids.push(input.clientRequestId)
+      if (ids.length === 1) throw network()
+      return turn(randomUUID(), 'completed')
+    },
+  }))
+  try {
+    await session.open(conversation().id)
+    await session.retryInterrupted()
+    expect(session.state.error).toBeTruthy()
+    await session.retryInterrupted()
+    expect(ids).toHaveLength(2)
+    expect(ids[1]).toBe(ids[0])
+  } finally { session.dispose() }
+})
+
+it('does not send parallel retries of the same interrupted photo', async () => {
+  const turnId = randomUUID()
+  const original = event(1, { type: 'photo_message', searchId: randomUUID(), photoIds: [randomUUID()], text: 'Фото', clientRequestId: randomUUID() }, turnId)
+  const notice = event(2, { type: 'notice', code: 'turn_interrupted', text: 'Перезапуск' }, turnId)
+  let resolvePhoto!: (photo: Blob) => void
+  let loads = 0
+  const sends: string[] = []
+  const session = createAssistantSession(fakeClient({
+    async getConversation() { return page({ events: [original, notice] }) },
+    async loadConversationPhoto() {
+      loads++
+      return new Promise<Blob>((resolve) => { resolvePhoto = resolve })
+    },
+    async sendPhotoMessage(_id, input) { sends.push(input.clientRequestId); return turn(randomUUID(), 'completed') },
+  }))
+  try {
+    await session.open(conversation().id)
+    const first = session.retryInterrupted()
+    await Promise.resolve()
+    await session.retryInterrupted()
+    resolvePhoto(new Blob(['frame'], { type: 'image/jpeg' }))
+    await first
+    expect(loads).toBe(1)
+    expect(sends).toHaveLength(1)
+  } finally { session.dispose() }
+})
