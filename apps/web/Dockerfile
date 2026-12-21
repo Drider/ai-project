@@ -16,6 +16,7 @@ RUN pnpm install --frozen-lockfile --filter @gde/web...
 COPY apps/web ./apps/web
 COPY packages/api-client ./packages/api-client
 COPY packages/contracts ./packages/contracts
+COPY shared/appearance ./shared/appearance
 
 RUN NUXT_PUBLIC_API_BASE_URL='' pnpm --filter @gde/web generate
 

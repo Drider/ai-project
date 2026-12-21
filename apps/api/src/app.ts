@@ -19,6 +19,7 @@ import type { PhotoSearchRepository } from './photo-search/repository.ts'
 import { createPhotoSearchService } from './photo-search/service.ts'
 import type { createPhotoSearchService as PhotoSearchServiceFactory } from './photo-search/service.ts'
 import { createPhotoSearchRoutes } from './routes/photo-search.ts'
+import { createAppearanceRoutes } from './routes/appearance.ts'
 import type { PhotoActionService } from './photo-search/actions.ts'
 
 type AiAdmission = ReturnType<typeof createAiAdmission>
@@ -62,6 +63,7 @@ export function createApp(deps: AppDeps) {
     .route('/', createItemPhotoRoutes(deps.store, deps.photos))
     .route('/', createPhotoRoutes(deps.store, deps.photos))
     .route('/', createStorageRoutes(deps.photos, deps.photoWarningBytes, deps.photoSearch?.photos))
+    .route('/', createAppearanceRoutes(deps.store))
     .route('/', createAskRoutes(deps.store, searchInventory, deps.admission))
     .route('/', createAssistantRoutes({
       ...deps.assistant,

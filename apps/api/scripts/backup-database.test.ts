@@ -39,7 +39,7 @@ describe('SQLite online backup CLI', () => {
       db.prepare('UPDATE photo_search_files SET file_name=? WHERE id=?').run(fileName, 'chat-photo')
     })
     const summary = await createDatabaseBackup(sourcePath, join(directory, 'backups'))
-    expect(summary).toMatchObject({ integrity: 'ok', userVersion: 9, places: 1, items: 1, conversations: 1, conversationPhotos: 1 })
+    expect(summary).toMatchObject({ integrity: 'ok', userVersion: 10, places: 1, items: 1, conversations: 1, conversationPhotos: 1 })
     const restored = openDatabase(summary.path)
     try {
       expect(restored.prepare('SELECT id FROM photo_searches').all()).toEqual([{ id: 'chat-search' }])
@@ -83,8 +83,8 @@ it('backs up the populated v3 schema before upgrading to photo search', async ()
   await expect(access(source + '.photo-search-files')).rejects.toThrow()
 })
 
-it('rejects a v9 database that is missing a required photo table', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'gde-backup-invalid-v9-'))
+it('rejects a v10 database that is missing a required photo table', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'gde-backup-invalid-v10-'))
   directories.push(directory)
   const source = join(directory, 'inventory.sqlite')
   const db = openDatabase(source)
@@ -144,7 +144,7 @@ it('restores a backup into a clean data directory without losing box, item, or c
   } finally { restoredDb.close() }
 })
 
-it('rejects a v9 backup without the required assistant_turns table', async () => {
+it('rejects a v10 backup without the required assistant_turns table', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'gde-backup-missing-turns-'))
   directories.push(directory)
   const source = join(directory, 'inventory.sqlite')

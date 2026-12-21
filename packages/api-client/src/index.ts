@@ -3,6 +3,7 @@ import { apiError } from '@gde/contracts'
 import type {
   ApiError,
   AskMatch,
+  AppearanceSettings,
   Item,
   ItemInput,
   ItemPatch,
@@ -12,6 +13,7 @@ import type {
   PlacePatch,
   PlaceSummary,
   StorageStatus,
+  Theme,
   ConversationListPage,
   ConversationPage,
   ConversationSummary,
@@ -26,13 +28,15 @@ import type {
   PhotoSearchContinueResult,
   PhotoItemActionInput,
 } from '@gde/contracts'
-import { assistantActionView, assistantStatus, conversationListPage, conversationPage, conversationSummary, photoItemActionView, photoSearchContinueResult, photoSearchView, turnView } from '@gde/contracts'
+import { appearanceSettings, assistantActionView, assistantStatus, conversationListPage, conversationPage, conversationSummary, photoItemActionView, photoSearchContinueResult, photoSearchView, turnView } from '@gde/contracts'
 import type { AppType } from '@gde/api/app'
 
 export { removeItemById, removePhotoFromItemById, replaceItemById } from './item-state.ts'
 export { selectRecentPhotoIds } from './photo-selection.ts'
 export { createAssistantSession } from './assistant-session.ts'
 export type { AssistantSession, AssistantSessionOptions, AssistantSessionState, AssistantScheduler } from './assistant-session.ts'
+export { createThemeSession } from './theme-session.ts'
+export type { ThemeSession, ThemeState } from './theme-session.ts'
 
 export interface ApiClientOptions {
   baseUrl: string
@@ -52,6 +56,8 @@ export class ApiRequestError extends Error {
 }
 
 export interface ApiClient {
+  getAppearance(): Promise<AppearanceSettings>
+  setAppearance(theme: Theme): Promise<AppearanceSettings>
   listPlaces(): Promise<PlaceSummary[]>
   getStorageStatus(): Promise<StorageStatus>
   getPlace(id: number): Promise<PlaceDetails>
@@ -167,6 +173,12 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   }
 
   return {
+    getAppearance: () => validated(() => authorizedFetch(`${baseUrl}/api/settings/appearance`, { cache: 'no-store' }), appearanceSettings),
+
+    setAppearance: (theme) => validated(() => authorizedFetch(`${baseUrl}/api/settings/appearance`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ theme }), cache: 'no-store',
+    }), appearanceSettings),
+
     listPlaces: () => json(() => rpc.api.places.$get()),
 
     getStorageStatus: () => json(() => rpc.api.storage.$get()),
