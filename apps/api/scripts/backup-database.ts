@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import Database from 'better-sqlite3'
 
-const CURRENT_SCHEMA_VERSION = 9
+const CURRENT_SCHEMA_VERSION = 10
 
 function hasTable(db: Database.Database, table: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table))
@@ -40,6 +40,7 @@ export function verifyDatabaseBackup(path: string): BackupSummary {
       ...(userVersion >= 6 ? ['assistant_conversation_photos'] : []),
       ...(userVersion >= 7 ? ['item_photos', 'photo_item_actions'] : []),
       ...(userVersion >= 8 ? ['photo_file_deletions'] : []),
+      ...(userVersion >= 10 ? ['appearance_settings'] : []),
     ]
     for (const table of requiredTables) {
       if (!hasTable(db, table)) throw new Error('backup_schema_invalid')

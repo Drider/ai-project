@@ -7,6 +7,8 @@ import type {
   PlaceInput,
   PlacePatch,
   PlaceSummary,
+  AppearanceSettings,
+  Theme,
 } from '@gde/contracts'
 import { createInventoryService, type InventoryChange } from './inventory/service.ts'
 import { createRagIndexStore } from './rag/index-store.ts'
@@ -20,6 +22,8 @@ export interface InventoryPlace {
 }
 
 export interface Store {
+  getAppearance(): AppearanceSettings
+  setAppearance(theme: Theme): AppearanceSettings
   listPlaces(): PlaceSummary[]
   getPlace(id: number): PlaceDetails | null
   createPlace(input: PlaceInput): PlaceDetails
@@ -68,6 +72,8 @@ export function createStore(db: Database.Database, onChanged?: (changes: Invento
   const getItems = db.prepare('SELECT id, place_id, name, details FROM items WHERE place_id = ? ORDER BY id')
   const getPhotoIds = db.prepare('SELECT id FROM photos WHERE place_id = ? ORDER BY id')
   const getItemPhotoIds = db.prepare('SELECT id FROM item_photos WHERE item_id = ? ORDER BY id')
+  const getAppearanceRow = db.prepare('SELECT theme FROM appearance_settings WHERE id = 1')
+  const updateAppearance = db.prepare('UPDATE appearance_settings SET theme = ? WHERE id = 1')
 
   function toItem(row: ItemRow): Item {
     return { id: row.id, placeId: row.place_id, name: row.name, details: row.details, photoIds: (getItemPhotoIds.all(row.id) as { id: number }[]).map(({ id }) => id) }
@@ -87,6 +93,18 @@ export function createStore(db: Database.Database, onChanged?: (changes: Invento
   }
 
   return {
+    getAppearance() {
+      const row = getAppearanceRow.get() as { theme: Theme }
+      return { theme: row.theme }
+    },
+
+    setAppearance(theme) {
+      return db.transaction(() => {
+        updateAppearance.run(theme)
+        return { theme: (getAppearanceRow.get() as { theme: Theme }).theme }
+      })()
+    },
+
     listPlaces() {
       const rows = db.prepare(`
         SELECT places.id, places.name, places.location, places.hint,

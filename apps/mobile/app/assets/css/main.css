@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
+@import "../../../../../shared/appearance/pipboy.css";
 
 :root {
   color-scheme: light;

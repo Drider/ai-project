@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Где что лежит · Эскиз Pip-Boy</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(12px,3vw,54px);color:#e5e7db;background:#191c1a;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1450px;margin:auto}
+h1{font-size:clamp(22px,3vw,38px);letter-spacing:-.04em;margin:0}
+p{margin:0} header p,footer{color:#b4bbb4;font-size:14px}
+.examples{display:grid;grid-template-columns:minmax(0,1fr) 354px;gap:32px;margin:32px 0;align-items:start}
+figcaption{letter-spacing:.14em;text-transform:uppercase;font:600 12px/1.4 monospace;margin-bottom:12px;color:#c0c6be}
+figure{margin:0;min-width:0}
+.screen{--g:#83ff85;--m:#8bc699;--b:#45895a;--d:#041008;--a:#ffb852;
+  background:repeating-linear-gradient(#0000 0 3px,#0002 3px 4px),radial-gradient(ellipse at 38% 30%,#0b2012,var(--d) 85%);
+  color:var(--g);border:6px solid #343931;outline:1px solid #545649;border-radius:20px;overflow:hidden;
+  box-shadow:inset 0 0 22px #000b,0 12px 30px #0003;font:15px/1.45 'SFMono-Regular',Menlo,monospace}
+.head,.tabs,.row,.query,.actions,.toggle{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.head,.row{justify-content:space-between}
+.head{padding:16px 24px;font-weight:bold}
+.logo{display:flex;align-items:center;gap:10px;letter-spacing:-.04em}
+svg{display:block;width:28px;height:28px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.toggle{font-size:13px;border:1px solid var(--b);padding:6px 9px;border-radius:5px;gap:7px}
+.toggle:after{content:"";width:27px;height:14px;border:1px solid var(--g);border-radius:8px;background:radial-gradient(circle at 75% 50%,var(--g) 4px,transparent 5px)}
+.tabs{background:linear-gradient(#292e28,#191e1a);padding:0 24px;border-block:1px solid #464d41;gap:24px}
+.tab{display:flex;gap:9px;min-height:54px;align-items:center;font-weight:bold;color:#d4cbac}
+.tab:before{content:"";width:12px;height:12px;border-radius:50%;box-shadow:0 0 0 2px #151811,0 0 0 3px #626452;background:radial-gradient(circle at 40% 25%,#bc8641,#674020 65%)}
+.on{color:var(--a);box-shadow:inset 0 -3px var(--a)}
+.on:before{background:radial-gradient(circle at 42% 34%,#ffedab,#ffa10f 55%,#c36802);box-shadow:0 0 0 2px #413321,0 0 0 3px #bdab85,0 0 13px #ffae3588}
+.content{padding:28px}
+h2{font-size:clamp(28px,3vw,44px);line-height:1.16;letter-spacing:-.055em;margin:0 0 20px;text-shadow:0 0 10px #53f76b44}
+.field,.button{border:1px solid var(--g);padding:11px 15px;min-height:46px;display:inline-flex;align-items:center;justify-content:center;gap:10px;border-radius:3px}
+.field{flex:1;justify-content:flex-start;background:#041008;border-color:var(--b);min-width:0}
+.field:before{content:"›";font-size:22px;line-height:1}
+.button{font-weight:bold;font-size:14px}
+.primary{background:#83ff85;color:#041008}
+h3{display:flex;align-items:center;gap:12px;margin:28px 0 15px;font-size:14px;text-transform:uppercase;letter-spacing:.09em}
+h3:after{content:"";height:1px;flex:1;background:var(--b)}
+.result{padding:16px;border:1px solid var(--b);border-left:4px solid var(--g);background:#0b201285}
+.result b{font-size:19px}
+.muted{color:var(--m);font-size:14px;margin:2px 0 13px}
+.link{text-decoration:underline;text-underline-offset:4px;font-size:14px}
+.actions svg{width:20px;height:20px}
+.mobile{max-width:390px}
+.mobile .screen{border-width:3px;font-size:14px}
+.mobile .head{padding:14px;gap:6px;border-bottom:1px solid var(--b)}
+.mobile .logo{gap:6px}
+.mobile .content{padding:20px 14px}
+.mobile h2{font-size:27px}
+.mobile .tabs{padding:0 10px;gap:8px;justify-content:space-around;font-size:13px}
+.mobile .tab{flex-direction:column;justify-content:center;gap:6px;padding:10px 4px;min-width:25%}
+.mobile .query,.mobile .actions{gap:8px}
+.mobile .button,.mobile .field{font-size:13px;padding:10px;gap:6px}
+.mobile .toggle{font-size:12px}
+.mobile .row{align-items:flex-start;flex-direction:column;gap:8px}
+.mobile .result{padding:12px}
+.mobile h3{margin:20px 0 12px}
+.mobile .add{margin-top:20px;display:inline-block}
+@media(max-width:1050px){.examples{grid-template-columns:1fr}}
+@media(max-width:540px){.web .head,.web .content,.web .tabs{padding:14px}.web .tabs{gap:12px;font-size:12px}.web .tab{min-height:34px}.query{align-items:stretch}.field{min-width:130px}}
+</style>
+<main>
+<header><h1>Где что лежит · Pip-Boy</h1><p>Эскиз поиска на двух устройствах. Данные для примера, кнопки на макете неактивны.</p></header>
+<div class="examples">
+<figure class="web">
+<figcaption>Веб · широкий экран</figcaption>
+<div class="screen">
+<div class="head"><div class="logo"><svg viewBox="0 0 28 28"><path d="M3 8l11-5 11 5v12l-11 5-11-5zM3 8l11 5 11-5M14 13v12M8 6l11 5v5"/></svg>Где что лежит</div><span class="toggle">Pip-Boy</span></div>
+<div class="tabs"><span class="tab on">Поиск</span><span class="tab">Коробки</span><span class="tab">Помощник</span></div>
+<div class="content">
+<h2>Где это лежит?</h2>
+<div class="query"><span class="field">Шестерня 18T</span><span class="button primary">Найти</span></div>
+<h3>Результаты поиска</h3>
+<div class="result">
+<div class="row"><b>Запчасти RC</b><span class="link">Открыть коробку →</span></div>
+<p class="muted">Мастерская · верхняя полка</p>
+<p>Шестерня 18T · латунь</p>
+
+</div>
+<h3>Поиск по фото</h3>
+<div class="actions"><span class="button"><svg viewBox="0 0 24 24"><path d="M2 7h5l2-3h6l2 3h5v13H2z"/><circle cx="12" cy="13" r="4"/></svg>Снять</span><span class="button">Выбрать файл</span></div>
+
+</div>
+
+</div>
+</figure>
+<figure class="mobile">
+<figcaption>Android · телефон</figcaption>
+<div class="screen">
+<div class="head"><div class="logo"><svg viewBox="0 0 28 28"><path d="M3 8l11-5 11 5v12l-11 5-11-5zM3 8l11 5 11-5M14 13v12M8 6l11 5v5"/></svg>Где что лежит</div><span class="toggle">Pip-Boy</span></div>
+
+<div class="content">
+<h2>Где это лежит?</h2>
+<div class="query"><span class="field">Шестерня 18T</span><span class="button primary">Найти</span></div>
+<h3>Результаты поиска</h3>
+<div class="result">
+<div class="row"><b>Запчасти RC</b></div>
+<p class="muted">Мастерская · верхняя полка</p>
+<p>Шестерня 18T · латунь</p>
+<div class="link" style="margin-top:12px">Открыть коробку →</div>
+</div>
+<h3>Поиск по фото</h3>
+<div class="actions"><span class="button"><svg viewBox="0 0 24 24"><path d="M2 7h5l2-3h6l2 3h5v13H2z"/><circle cx="12" cy="13" r="4"/></svg>Снять</span><span class="button">Выбрать файл</span></div>
+<span class="link add">+ Добавить коробку</span>
+</div>
+<div class="tabs"><span class="tab on">Поиск</span><span class="tab">Коробки</span><span class="tab">Помощник</span></div>
+</div>
+</figure>
+</div>
+<footer>В обоих вариантах переключатель в шапке возвращает обычный вид. На Android панель разделов остаётся под рукой при прокрутке.</footer>
+</main>
+</html>

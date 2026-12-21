@@ -103,6 +103,14 @@ export const storageStatus = z.object({
 })
 export type StorageStatus = z.infer<typeof storageStatus>
 
+export const theme = z.enum(['classic', 'pipboy'])
+export type Theme = z.infer<typeof theme>
+
+export const appearanceSettings = z.object({
+  theme,
+}).strict()
+export type AppearanceSettings = z.infer<typeof appearanceSettings>
+
 export const recognizeModelOutput = z.object({
   items: z.array(z.object({
     name: z.string(),
