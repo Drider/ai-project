@@ -201,7 +201,7 @@ onMounted(() => void loadPlace())
         <NuxtLink to="/places" class="text-link">← Все коробки</NuxtLink>
         <h1>{{ place?.name ?? 'Коробка' }}</h1>
       </div>
-      <UButton to="/" variant="outline">Поиск вещей</UButton>
+      <UButton to="#items-heading" variant="outline">Содержимое</UButton>
     </div>
 
     <PhotoStorageWarning ref="storageWarning" />
@@ -211,26 +211,106 @@ onMounted(() => void loadPlace())
     <template v-if="place">
       <section class="panel" aria-labelledby="place-details-heading">
         <div class="section-title-row">
-          <h2 id="place-details-heading">О коробке</h2>
+          <div class="place-summary">
+            <h2 id="place-details-heading">О коробке</h2>
+            <p class="place-summary__location">{{ place.location }}</p>
+            <p v-if="place.hint" class="place-summary__hint">{{ place.hint }}</p>
+          </div>
           <UButton color="error" variant="ghost" @click="deletePlace">Удалить коробку</UButton>
         </div>
-        <form class="form-grid" @submit.prevent="savePlace">
+        <details class="place-edit">
+          <summary>Изменить сведения о коробке</summary>
+          <form class="form-grid" @submit.prevent="savePlace">
+            <div class="form-stack">
+              <label for="place-name">Название</label>
+              <UInput id="place-name" v-model="details.name" maxlength="100" required :disabled="savingPlace" />
+            </div>
+            <div class="form-stack">
+              <label for="place-location">Где стоит</label>
+              <UInput id="place-location" v-model="details.location" maxlength="200" required :disabled="savingPlace" />
+            </div>
+            <div class="form-stack form-grid__wide">
+              <label for="place-hint">Подсказка</label>
+              <UTextarea id="place-hint" v-model="details.hint" maxlength="300" :disabled="savingPlace" />
+            </div>
+            <p v-if="placeError" class="error-text form-grid__wide" role="alert">{{ placeError }}</p>
+            <div class="form-grid__wide">
+              <UButton type="submit" :loading="savingPlace" :disabled="savingPlace">Сохранить сведения</UButton>
+            </div>
+          </form>
+        </details>
+      </section>
+
+      <section class="panel" aria-labelledby="items-heading">
+        <h2 id="items-heading">Вещи в коробке</h2>
+        <p v-if="editableItems.length === 0" class="empty-state">Список пока пуст.</p>
+        <div v-else class="item-editor-list">
+          <div v-for="item in editableItems" :key="item.id" class="item-editor">
+            <div class="item-editor__overview">
+              <div class="item-editor__summary">
+                <h3 class="item-editor__name">{{ item.name }}</h3>
+                <p v-if="item.details" class="item-editor__description">{{ item.details }}</p>
+              </div>
+              <UButton
+                size="sm"
+                color="error"
+                variant="ghost"
+                :aria-label="`Удалить вещь «${item.name}»`"
+                :disabled="savingItemId !== null"
+                @click="deleteItem(item.id)"
+              >Удалить</UButton>
+            </div>
+            <details class="item-editor__edit">
+              <summary>Редактировать вещь</summary>
+              <div class="item-editor__fields">
+                <div class="form-stack">
+                  <label :for="`item-name-${item.id}`">Название</label>
+                  <UInput :id="`item-name-${item.id}`" v-model="item.name" maxlength="200" />
+                </div>
+                <div class="form-stack">
+                  <label :for="`item-place-${item.id}`">Перенести в</label>
+                  <select :id="`item-place-${item.id}`" v-model.number="item.placeId" class="native-select">
+                    <option v-for="option in places" :key="option.id" :value="option.id">{{ option.name }}</option>
+                  </select>
+                </div>
+                <div class="form-stack item-editor__details">
+                  <label :for="`item-details-${item.id}`">Детали</label>
+                  <textarea :id="`item-details-${item.id}`" v-model="item.details" class="native-textarea" maxlength="300" rows="3" />
+                </div>
+              </div>
+              <div v-if="item.photoIds?.length" class="item-editor__photos" aria-label="Сохранённые фото вещи">
+                <div v-for="photoId in item.photoIds" :key="photoId" class="item-editor__photo">
+                  <ItemPhoto :item-id="item.id" :id="photoId" :alt="`Фото вещи «${item.name}»`" previewable />
+                  <button
+                    type="button"
+                    class="item-editor__photo-delete"
+                    :aria-label="`Удалить фото вещи «${item.name}»`"
+                    :disabled="savingItemId !== null"
+                    @click="deleteItemPhoto(item.id, photoId)"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M5 7l1 14h12l1-14M9 7V4h6v3" /></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="item-editor__actions">
+                <UButton size="sm" :loading="savingItemId === item.id" :disabled="savingItemId !== null" @click="saveItem(item)">Сохранить</UButton>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <form class="manual-item-form" @submit.prevent="addManualItem">
+          <h3>Добавить вещь вручную</h3>
           <div class="form-stack">
-            <label for="place-name">Название</label>
-            <UInput id="place-name" v-model="details.name" maxlength="100" required :disabled="savingPlace" />
+            <label for="manual-name">Название</label>
+            <UInput id="manual-name" v-model="manualName" maxlength="200" required :disabled="savingItems" />
           </div>
           <div class="form-stack">
-            <label for="place-location">Где стоит</label>
-            <UInput id="place-location" v-model="details.location" maxlength="200" required :disabled="savingPlace" />
+            <label for="manual-details">Детали</label>
+            <UInput id="manual-details" v-model="manualDetails" maxlength="300" :disabled="savingItems" />
           </div>
-          <div class="form-stack form-grid__wide">
-            <label for="place-hint">Подсказка</label>
-            <UTextarea id="place-hint" v-model="details.hint" maxlength="300" :disabled="savingPlace" />
-          </div>
-          <p v-if="placeError" class="error-text form-grid__wide" role="alert">{{ placeError }}</p>
-          <div class="form-grid__wide">
-            <UButton type="submit" :loading="savingPlace" :disabled="savingPlace">Сохранить сведения</UButton>
-          </div>
+          <p v-if="itemsError" class="error-text" role="alert">{{ itemsError }}</p>
+          <UButton type="submit" :loading="savingItems" :disabled="savingItems || !manualName.trim()">Добавить вещь</UButton>
         </form>
       </section>
 
@@ -281,52 +361,6 @@ onMounted(() => void loadPlace())
         <UButton :loading="savingItems" :disabled="savingItems" @click="saveDrafts">Сохранить вещи</UButton>
       </section>
 
-      <section class="panel" aria-labelledby="items-heading">
-        <h2 id="items-heading">Вещи в коробке</h2>
-        <p v-if="editableItems.length === 0" class="empty-state">Список пока пуст.</p>
-        <div v-else class="item-editor-list">
-          <div v-for="item in editableItems" :key="item.id" class="item-editor">
-            <div class="form-stack">
-              <label :for="`item-name-${item.id}`">Название</label>
-              <UInput :id="`item-name-${item.id}`" v-model="item.name" maxlength="200" />
-            </div>
-            <div class="form-stack">
-              <label :for="`item-details-${item.id}`">Детали</label>
-              <UInput :id="`item-details-${item.id}`" v-model="item.details" maxlength="300" />
-            </div>
-            <div class="form-stack">
-              <label :for="`item-place-${item.id}`">Перенести в</label>
-              <select :id="`item-place-${item.id}`" v-model.number="item.placeId" class="native-select">
-                <option v-for="option in places" :key="option.id" :value="option.id">{{ option.name }}</option>
-              </select>
-            </div>
-            <div v-if="item.photoIds?.length" class="item-editor__photos" aria-label="Сохранённые фото вещи">
-              <div v-for="photoId in item.photoIds" :key="photoId">
-                <ItemPhoto :item-id="item.id" :id="photoId" :alt="`Фото вещи «${item.name}»`" />
-                <UButton size="xs" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItemPhoto(item.id, photoId)">Удалить фото вещи</UButton>
-              </div>
-            </div>
-            <div class="item-editor__actions">
-              <UButton size="sm" :loading="savingItemId === item.id" :disabled="savingItemId !== null" @click="saveItem(item)">Сохранить</UButton>
-              <UButton size="sm" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItem(item.id)">Удалить</UButton>
-            </div>
-          </div>
-        </div>
-
-        <form class="manual-item-form" @submit.prevent="addManualItem">
-          <h3>Добавить вещь вручную</h3>
-          <div class="form-stack">
-            <label for="manual-name">Название</label>
-            <UInput id="manual-name" v-model="manualName" maxlength="200" required :disabled="savingItems" />
-          </div>
-          <div class="form-stack">
-            <label for="manual-details">Детали</label>
-            <UInput id="manual-details" v-model="manualDetails" maxlength="300" :disabled="savingItems" />
-          </div>
-          <p v-if="itemsError" class="error-text" role="alert">{{ itemsError }}</p>
-          <UButton type="submit" :loading="savingItems" :disabled="savingItems || !manualName.trim()">Добавить вещь</UButton>
-        </form>
-      </section>
     </template>
   </main>
 </template>

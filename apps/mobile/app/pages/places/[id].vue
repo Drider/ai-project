@@ -232,6 +232,37 @@ onBeforeUnmount(() => {
 
     <template v-if="place">
       <UCard>
+        <h2 class="mb-3 text-xl font-semibold">Вещи в коробке</h2>
+        <p v-if="items.length === 0" class="rounded-xl bg-elevated p-3 text-sm text-muted">Список пока пуст.</p>
+        <div v-else class="grid gap-3">
+          <div v-for="item in items" :key="item.id" class="item-overview border-b border-default pb-3 last:border-0">
+            <details class="item-edit-details">
+              <summary>
+                <span class="item-edit-details__text">
+                  <span class="item-edit-details__name">{{ item.name }}</span>
+                  <span v-if="item.details" class="item-edit-details__description">{{ item.details }}</span>
+                </span>
+                <span class="item-edit-details__action">Редактировать</span>
+              </summary>
+              <div class="grid gap-3 pb-3">
+                <div class="grid gap-1"><label :for="`item-name-${item.id}`" class="text-xs font-medium">Название</label><UInput :id="`item-name-${item.id}`" v-model="item.name" maxlength="200" /></div>
+                <div class="grid gap-1"><label :for="`item-details-${item.id}`" class="text-xs font-medium">Детали</label><UInput :id="`item-details-${item.id}`" v-model="item.details" maxlength="300" /></div>
+                <div v-if="item.photoIds?.length" class="flex flex-wrap gap-2" aria-label="Сохранённые фото вещи"><div v-for="photoId in item.photoIds" :key="photoId" class="grid justify-items-start gap-1"><ItemPhoto :item-id="item.id" :id="photoId" :alt="`Фото вещи «${item.name}»`" /><UButton size="xs" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItemPhoto(item.id, photoId)">Удалить фото вещи</UButton></div></div>
+                <div class="flex gap-2"><UButton size="sm" :loading="savingItemId === item.id" :disabled="savingItemId !== null" @click="saveItem(item)">Сохранить</UButton><UButton size="sm" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItem(item.id)">Удалить</UButton></div>
+              </div>
+            </details>
+          </div>
+        </div>
+        <form class="mt-4 grid gap-3 border-t border-default pt-4" @submit.prevent="addManualItem">
+          <h3 class="mb-0 font-semibold">Добавить вещь вручную</h3>
+          <div class="grid gap-1"><label for="manual-name" class="text-sm font-medium">Название</label><UInput id="manual-name" v-model="manualName" maxlength="200" required :disabled="savingItems" /></div>
+          <div class="grid gap-1"><label for="manual-details" class="text-sm font-medium">Детали</label><UInput id="manual-details" v-model="manualDetails" maxlength="300" :disabled="savingItems" /></div>
+          <p v-if="itemsError" class="m-0 text-sm text-error" role="alert">{{ itemsError }}</p>
+          <UButton type="submit" :loading="savingItems" :disabled="savingItems || !manualName.trim()">Добавить вещь</UButton>
+        </form>
+      </UCard>
+
+      <UCard>
         <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div><h2 class="mb-1 text-xl font-semibold">Фотографии</h2><p class="mb-0 text-xs text-muted">Фото отправляются модели для распознавания содержимого.</p></div>
           <UButton :loading="cameraBusy" :disabled="cameraBusy || uploadBusy || !!pendingCapture" @click="capture">Снять</UButton>
@@ -257,25 +288,6 @@ onBeforeUnmount(() => {
         <p v-if="itemsError" class="mt-3 text-sm text-error" role="alert">{{ itemsError }}</p>
       </UCard>
 
-      <UCard>
-        <h2 class="mb-3 text-xl font-semibold">Вещи в коробке</h2>
-        <p v-if="items.length === 0" class="rounded-xl bg-elevated p-3 text-sm text-muted">Список пока пуст.</p>
-        <div v-else class="grid gap-3">
-          <div v-for="item in items" :key="item.id" class="grid gap-2 border-b border-default pb-3 last:border-0">
-            <div class="grid gap-1"><label :for="`item-name-${item.id}`" class="text-xs font-medium">Название</label><UInput :id="`item-name-${item.id}`" v-model="item.name" maxlength="200" /></div>
-            <div class="grid gap-1"><label :for="`item-details-${item.id}`" class="text-xs font-medium">Детали</label><UInput :id="`item-details-${item.id}`" v-model="item.details" maxlength="300" /></div>
-            <div v-if="item.photoIds?.length" class="flex flex-wrap gap-2" aria-label="Сохранённые фото вещи"><div v-for="photoId in item.photoIds" :key="photoId" class="grid justify-items-start gap-1"><ItemPhoto :item-id="item.id" :id="photoId" :alt="`Фото вещи «${item.name}»`" /><UButton size="xs" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItemPhoto(item.id, photoId)">Удалить фото вещи</UButton></div></div>
-            <div class="flex gap-2"><UButton size="sm" :loading="savingItemId === item.id" :disabled="savingItemId !== null" @click="saveItem(item)">Сохранить</UButton><UButton size="sm" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItem(item.id)">Удалить</UButton></div>
-          </div>
-        </div>
-        <form class="mt-4 grid gap-3 border-t border-default pt-4" @submit.prevent="addManualItem">
-          <h3 class="mb-0 font-semibold">Добавить вещь вручную</h3>
-          <div class="grid gap-1"><label for="manual-name" class="text-sm font-medium">Название</label><UInput id="manual-name" v-model="manualName" maxlength="200" required :disabled="savingItems" /></div>
-          <div class="grid gap-1"><label for="manual-details" class="text-sm font-medium">Детали</label><UInput id="manual-details" v-model="manualDetails" maxlength="300" :disabled="savingItems" /></div>
-          <p v-if="itemsError" class="m-0 text-sm text-error" role="alert">{{ itemsError }}</p>
-          <UButton type="submit" :loading="savingItems" :disabled="savingItems || !manualName.trim()">Добавить вещь</UButton>
-        </form>
-      </UCard>
     </template>
   </main>
 </template>

@@ -12,7 +12,7 @@ function toggle(): void {
 
 <template>
   <div class="theme-control">
-    <button type="button" class="theme-toggle" :aria-pressed="state.theme === 'pipboy'" :disabled="state.saving" title="Оформление общее для этого каталога" @click="toggle">
+    <button type="button" class="theme-toggle" :aria-label="state.theme === 'pipboy' ? 'Выключить оформление Pip-Boy' : 'Включить оформление Pip-Boy'" :aria-pressed="state.theme === 'pipboy'" :disabled="state.saving" title="Оформление общее для этого каталога" @click="toggle">
       <span class="theme-toggle__lamp" aria-hidden="true" />
       Pip-Boy
     </button>

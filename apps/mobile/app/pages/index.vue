@@ -31,24 +31,34 @@ async function ask(): Promise<void> {
 
 <template>
   <main class="mx-auto grid w-full max-w-xl gap-4 px-4 pb-8">
-    <section class="rounded-3xl border border-default bg-default p-5 shadow-sm">
+    <section class="search-panel rounded-3xl border border-default bg-default p-5 shadow-sm">
       <p class="mb-1 text-xs font-semibold tracking-widest text-primary uppercase">Ваш домашний каталог</p>
       <h1 class="mb-2 text-3xl font-semibold">Где это лежит?</h1>
       <p class="mb-5 text-sm leading-6 text-muted">Опишите, что ищете. Покажу подходящие коробки и где они стоят.</p>
+      <label class="search-field-label" for="question">Что нужно найти</label>
       <form class="grid gap-3" @submit.prevent="ask">
-        <label for="question" class="sr-only">Что нужно найти</label>
-        <UInput id="question" v-model="question" size="lg" placeholder="Например: запчасти для машинки" required :disabled="loading" />
+        <UInput id="question" v-model="question" size="lg" placeholder="Например, отвёртка" required :disabled="loading" />
         <UButton type="submit" size="lg" :loading="loading" :disabled="loading || !question.trim()">Найти</UButton>
       </form>
       <div v-if="errorMessage" class="mt-3 grid justify-items-start gap-2" role="alert">
         <p class="text-sm text-error">{{ errorMessage }}</p>
         <UButton variant="outline" :disabled="loading" @click="ask">Повторить запрос</UButton>
       </div>
+      <PhotoSearch :take-photo="camera" :restored-capture="restoredPhoto" @restored="restoredPhoto = null" />
       <UButton class="mt-4" to="/places/new" variant="outline">Добавить коробку</UButton>
     </section>
     <section v-if="hasAsked && !errorMessage" aria-label="Результаты поиска">
       <AskResults :matches="matches" :loading="loading" />
     </section>
-    <PhotoSearch :take-photo="camera" :restored-capture="restoredPhoto" @restored="restoredPhoto = null" />
   </main>
 </template>
+
+<style scoped>
+.search-panel :deep(.photo-search) {
+  padding: 1rem 0 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
+}
+</style>

@@ -49,13 +49,16 @@ onMounted(() => void loadPlaces())
         <p class="eyebrow">Каталог</p>
         <h1>Коробки</h1>
       </div>
-      <UButton to="/" variant="outline">Поиск вещей</UButton>
+      <UButton to="/" variant="outline">Поиск</UButton>
     </div>
 
     <PhotoStorageWarning />
 
-    <section class="panel" aria-labelledby="new-place-heading">
-      <h2 id="new-place-heading">Добавить коробку</h2>
+    <details class="panel place-create">
+      <summary id="new-place-heading">
+        <span class="place-create__icon" aria-hidden="true">+</span>
+        Добавить коробку
+      </summary>
       <form class="form-grid" @submit.prevent="createPlace">
         <div class="form-stack">
           <label for="place-name">Название</label>
@@ -74,7 +77,7 @@ onMounted(() => void loadPlaces())
           <UButton type="submit" :loading="saving" :disabled="saving || !name.trim() || !location.trim()">Создать коробку</UButton>
         </div>
       </form>
-    </section>
+    </details>
 
     <div v-if="errorMessage" class="action-error" role="alert">
       <p class="error-text">{{ errorMessage }}</p>

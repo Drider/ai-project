@@ -24,7 +24,6 @@ const actionEvents = computed(() => {
   for (const event of props.state.events) if (event.part.type === 'action' && event.part.state) latest.set(event.part.actionId, { event, action: event.part.state })
   return latest
 })
-const renderedActionIds = computed(() => new Set([...actionEvents.value.keys(), ...(props.state.pendingAction ? [props.state.pendingAction.id] : [])]))
 function send(): void {
   if ((!draft.value.trim() && !photoCount.value) || busy.value || props.state.pendingAction) return
   if (hasMissingPhotos.value) { photoError.value = 'Восстановите недостающие снимки или уберите их перед отправкой.'; return }
@@ -130,11 +129,11 @@ onBeforeUnmount(() => photos.value.forEach((photo) => { if (photo?.url) URL.revo
       <div v-if="state.loading && !state.events.length" class="empty-state" role="status">Загружаю диалог…</div>
       <template v-for="event in state.events" :key="event.id">
         <AssistantMessage :event="event" :busy="busy" :selecting="state.selectingPhotoTurnId === event.turnId" @select-candidate="(turnId, candidateId) => emit('selectPhotoCandidate', turnId, candidateId)" @photo-action-prepared="emit('refresh')" />
-        <AssistantActionCard v-if="event.part.type === 'action' && actionEvents.get(event.part.actionId)?.event.id === event.id" :action="actionEvents.get(event.part.actionId)!.action" :busy="state.decidingActionId === event.part.actionId" @decide="forwardDecision" @prepared="emit('refresh')" />
+        <AssistantActionCard v-if="event.part.type === 'action' && event.part.actionId !== state.pendingAction?.id && actionEvents.get(event.part.actionId)?.event.id === event.id" :action="actionEvents.get(event.part.actionId)!.action" :busy="state.decidingActionId === event.part.actionId" @decide="forwardDecision" @prepared="emit('refresh')" />
       </template>
-      <AssistantActionCard v-if="state.pendingAction && !renderedActionIds.has(state.pendingAction.id)" :action="state.pendingAction" :busy="state.decidingActionId === state.pendingAction.id" @decide="forwardDecision" @prepared="emit('refresh')" />
       <div v-if="!state.events.length && !state.loading" class="assistant-empty">Спросите, где лежит вещь, или попросите изменить инвентарь.</div>
     </section>
+    <AssistantActionCard v-if="state.pendingAction" :action="state.pendingAction" :busy="state.decidingActionId === state.pendingAction.id" @decide="forwardDecision" @prepared="emit('refresh')" />
     <form class="assistant-composer" @submit.prevent="send">
       <label for="assistant-message">Сообщение помощнику</label>
       <textarea id="assistant-message" v-model="draft" rows="3" maxlength="2000" placeholder="Например: найди шестерню 18T и покажи содержимое коробки" :disabled="busy || !!state.pendingAction || state.sending" />
