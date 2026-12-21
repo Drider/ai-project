@@ -421,7 +421,7 @@
 :root[data-theme="pipboy"] .text-error { color: var(--pip-error) !important; }
 :root[data-theme="pipboy"] .bg-primary { background-color: var(--pip-text) !important; color: #041008 !important; }
 :root[data-theme="pipboy"] .bg-primary:hover { background-color: #a4ff9f !important; }
-:root[data-theme="pipboy"] .bg-primary:disabled { opacity: 1 !important; border-color: var(--pip-border) !important; color: var(--pip-muted) !important; background-color: var(--pip-panel) !important; }
+:root[data-theme="pipboy"] .bg-primary:disabled { opacity: 1 !important; border: 1px solid var(--pip-border) !important; border-radius: .2rem !important; color: var(--pip-muted) !important; background-color: var(--pip-panel-raised) !important; }
 :root[data-theme="pipboy"] .text-inverted { color: #041008 !important; }
 :root[data-theme="pipboy"] .ring-primary { --tw-ring-color: var(--pip-amber) !important; }
 :root[data-theme="pipboy"] .app-shell--mobile main { color: var(--pip-text); }
