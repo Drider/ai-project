@@ -53,7 +53,6 @@ function open(): void {
     <button class="place-item-card__open" type="button" @click="open">
       <ItemPhoto v-if="item.photoIds?.length" :item-id="item.id" :id="item.photoIds[0]!" :alt="`Фото вещи «${item.name}»`" />
       <span class="place-item-card__text"><strong>{{ item.name }}</strong><span v-if="item.details" class="place-item-card__description">{{ item.details }}</span></span>
-      <span class="place-item-card__more">Подробнее</span>
     </button>
     <div class="place-item-card__actions">
       <button type="button" :aria-label="`Редактировать вещь «${item.name}»`" @click="emit('edit')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16l-1 4Z" /></svg></button>

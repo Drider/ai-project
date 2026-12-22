@@ -304,8 +304,7 @@ onMounted(() => void loadPlace())
             <ItemPhoto v-for="photoId in selectedItem.photoIds" :key="photoId" :item-id="selectedItem.id" :id="photoId" :alt="`Фото вещи «${selectedItem.name}»`" previewable />
             </div>
             <div v-if="selectedItem.photoIds?.length" class="item-editor__photos"><button v-for="photoId in selectedItem.photoIds" :key="photoId" type="button" @click="deleteItemPhoto(selectedItem!.id, photoId)">Удалить фото</button></div>
-            <UButton @click="openItem(selectedItem!, 'edit')">Редактировать</UButton>
-            <UButton color="error" variant="ghost" @click="requestItemDelete('view')">Удалить</UButton>
+            <div class="item-details-dialog__actions"><UButton @click="openItem(selectedItem!, 'edit')">Редактировать</UButton><UButton color="error" variant="ghost" @click="requestItemDelete('view')">Удалить</UButton></div>
           </template>
           <template v-else-if="itemMode === 'edit'">
             <h2>Редактировать вещь</h2>
@@ -313,15 +312,13 @@ onMounted(() => void loadPlace())
             <label for="item-place">Перенести в</label><select id="item-place" v-model.number="itemDraft.placeId" class="native-select"><option v-for="option in places" :key="option.id" :value="option.id">{{ option.name }}</option></select>
             <label for="item-details">Детали</label><textarea id="item-details" v-model="itemDraft.details" class="native-textarea" maxlength="300" rows="3" />
             <p v-if="itemsError" class="error-text" role="alert">{{ itemsError }}</p>
-            <UButton :loading="savingItemId === selectedItem.id" :disabled="savingItemId !== null || !itemDraft.name.trim()" @click="saveItem">Сохранить</UButton>
-            <UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton>
+            <div class="item-details-dialog__actions"><UButton :loading="savingItemId === selectedItem.id" :disabled="savingItemId !== null || !itemDraft.name.trim()" @click="saveItem">Сохранить</UButton><UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton></div>
           </template>
           <template v-else>
             <h2>Удалить «{{ selectedItem.name }}»?</h2>
             <p>Это действие нельзя отменить.</p>
             <p v-if="itemsError" class="error-text" role="alert">{{ itemsError }}</p>
-            <UButton color="error" :loading="deletingItem" :disabled="deletingItem" @click="confirmItemDelete">Удалить</UButton>
-            <UButton variant="ghost" :disabled="deletingItem" @click="cancelItemDelete">Отмена</UButton>
+            <div class="item-details-dialog__actions"><UButton color="error" :loading="deletingItem" :disabled="deletingItem" @click="confirmItemDelete">Удалить</UButton><UButton variant="ghost" :disabled="deletingItem" @click="cancelItemDelete">Отмена</UButton></div>
           </template>
         </article>
       </dialog>

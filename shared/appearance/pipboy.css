@@ -548,3 +548,11 @@
     animation-iteration-count: 1 !important;
   }
 }
+:root[data-theme="pipboy"] .item-details-dialog {
+  color: var(--pip-text) !important;
+  background: var(--pip-panel) !important;
+}
+:root[data-theme="pipboy"] .item-details-dialog__content { color: var(--pip-text); }
+:root[data-theme="pipboy"] .item-details-dialog__content label { color: var(--pip-muted); }
+:root[data-theme="pipboy"] .item-details-dialog__actions { justify-content: flex-end; }
+:root[data-theme="pipboy"] .item-details-dialog__actions > * { width: auto; }

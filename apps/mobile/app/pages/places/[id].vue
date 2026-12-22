@@ -285,22 +285,19 @@ onBeforeUnmount(() => {
           <div v-if="selectedItem.photoIds?.length" class="item-details-dialog__photos">
             <ItemPhoto v-for="photoId in selectedItem.photoIds" :key="photoId" :item-id="selectedItem.id" :id="photoId" :alt="`Фото вещи «${selectedItem.name}»`" />
           </div>
-          <UButton @click="openItem(selectedItem, 'edit')">Редактировать</UButton>
-          <UButton color="error" variant="ghost" @click="itemMode = 'confirmDelete'">Удалить</UButton>
+          <div class="item-details-dialog__actions"><UButton @click="openItem(selectedItem, 'edit')">Редактировать</UButton><UButton color="error" variant="ghost" @click="itemMode = 'confirmDelete'">Удалить</UButton></div>
           </template>
           <template v-else-if="itemMode === 'edit'">
             <h2>Редактировать вещь</h2>
             <UInput v-model="itemDraft.name" maxlength="200" aria-label="Название" />
             <UTextarea v-model="itemDraft.details" maxlength="300" aria-label="Детали" />
             <p v-if="itemsError" class="text-error" role="alert">{{ itemsError }}</p>
-            <UButton :loading="savingItemId === selectedItem.id" @click="saveItem">Сохранить</UButton>
-            <UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton>
+            <div class="item-details-dialog__actions"><UButton :loading="savingItemId === selectedItem.id" @click="saveItem">Сохранить</UButton><UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton></div>
           </template>
           <template v-else>
             <h2>Удалить «{{ selectedItem.name }}»?</h2>
             <p v-if="itemsError" class="text-error" role="alert">{{ itemsError }}</p>
-            <UButton color="error" :loading="deletingItem" @click="deleteItem">Удалить</UButton>
-            <UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton>
+            <div class="item-details-dialog__actions"><UButton color="error" :loading="deletingItem" @click="deleteItem">Удалить</UButton><UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton></div>
           </template>
         </article>
       </dialog>

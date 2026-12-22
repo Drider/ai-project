@@ -157,6 +157,10 @@ details[open] > summary .disclosure-arrow { transform: translateY(.1rem) rotate(
 .place-item-card__more { color: var(--color-link); font-size: .8rem; }
 .place-item-card__actions { display: flex; opacity: 0; }
 .place-item-card__actions button { display: grid; width: 2.5rem; height: 2.5rem; place-items: center; border: 0; border-radius: .5rem; color: inherit; background: transparent; }
+.place-item-card__actions button { transition: color .12s ease, background-color .12s ease, transform .08s ease; }
+.place-item-card__actions button:hover { color: var(--color-link); background: color-mix(in srgb, var(--color-link) 10%, transparent); }
+.place-item-card__actions button:active { transform: scale(.92); background: color-mix(in srgb, var(--color-link) 18%, transparent); }
+.place-item-card__actions button:focus-visible { outline: 2px solid var(--color-link); outline-offset: 2px; }
 .place-item-card__actions svg { width: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .place-item-card:hover .place-item-card__actions, .place-item-card:focus-within .place-item-card__actions { opacity: 1; }
 .place-item-card__swipe { position: absolute; inset: 0 auto 0 0; z-index: 0; display: grid; width: 100%; align-content: center; padding-inline: 1rem; color: white; background: #176345; opacity: 0; pointer-events: none; }
@@ -172,6 +176,7 @@ details[open] > summary .disclosure-arrow { transform: translateY(.1rem) rotate(
 .item-details-dialog { position: fixed; inset: 0; width: min(92vw, 42rem); max-width: none; max-height: 88dvh; margin: auto; padding: 0; overflow: auto; border: 1px solid #cad6ce; border-radius: 1rem; color: var(--color-text); background: white; }
 .item-details-dialog::backdrop { background: rgb(13 23 18 / 68%); }
 .item-details-dialog__content { position: relative; display: grid; gap: .7rem; padding: 1.5rem; }
+.item-details-dialog__actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin-top: .5rem; }
 .item-details-dialog__content h2, .item-details-dialog__content p { margin: 0; padding-right: 2rem; }
 .item-details-dialog__photos { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .6rem; }
 .item-details-dialog__close { position: absolute; top: .5rem; right: .6rem; width: 2.5rem; height: 2.5rem; border: 0; border-radius: 50%; background: #edf1ec; font-size: 1.5rem; cursor: pointer; }
