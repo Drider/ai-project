@@ -33,11 +33,22 @@ const photoError = ref('')
 const recognitionError = ref('')
 const itemsError = ref('')
 const selectedItem = ref<Item | null>(null)
+const itemMode = ref<'view' | 'edit' | 'confirmDelete'>('view')
+const itemDraft = reactive({ name: '', details: '' })
+const deletingItem = ref(false)
 const itemDialog = ref<HTMLDialogElement | null>(null)
 let loadSequence = 0
 
 function showItem(item: Item): void {
   selectedItem.value = item
+  itemMode.value = 'view'
+  itemDialog.value?.showModal()
+}
+
+function openItem(item: Item, mode: 'view' | 'edit' = 'view'): void {
+  selectedItem.value = item
+  itemMode.value = mode
+  if (mode === 'edit') Object.assign(itemDraft, { name: item.name, details: item.details ?? '' })
   itemDialog.value?.showModal()
 }
 
@@ -155,14 +166,18 @@ async function addManualItem(): Promise<void> {
   }
 }
 
-async function saveItem(item: EditableItem): Promise<void> {
+async function saveItem(): Promise<void> {
+  const item = selectedItem.value
+  if (!item) return
   if (savingItemId.value !== null) return
   savingItemId.value = item.id
   itemsError.value = ''
   try {
-    const updated = await $api.updateItem(item.id, { name: item.name.trim(), details: item.details.trim() || null })
+    const updated = await $api.updateItem(item.id, { name: itemDraft.name.trim(), details: itemDraft.details.trim() || null })
     items.value = replaceItemById(items.value, { ...updated, details: updated.details ?? '' })
     if (place.value) place.value.items = replaceItemById(place.value.items, updated)
+    selectedItem.value = updated
+    itemMode.value = 'view'
   } catch (error) {
     itemsError.value = error instanceof ApiRequestError ? error.message : 'Не удалось сохранить вещь.'
   } finally {
@@ -170,13 +185,19 @@ async function saveItem(item: EditableItem): Promise<void> {
   }
 }
 
-async function deleteItem(itemId: number): Promise<void> {
+async function deleteItem(): Promise<void> {
+  if (!selectedItem.value || deletingItem.value) return
+  deletingItem.value = true
   itemsError.value = ''
   try {
-    await $api.deleteItem(itemId)
-    await loadPlace()
+    await $api.deleteItem(selectedItem.value.id)
+    items.value = items.value.filter((item) => item.id !== selectedItem.value?.id)
+    if (place.value) place.value.items = place.value.items.filter((item) => item.id !== selectedItem.value?.id)
+    itemDialog.value?.close()
   } catch (error) {
     itemsError.value = error instanceof ApiRequestError ? error.message : 'Не удалось удалить вещь.'
+  } finally {
+    deletingItem.value = false
   }
 }
 
@@ -243,22 +264,7 @@ onBeforeUnmount(() => {
         <p v-if="items.length === 0" class="rounded-xl bg-elevated p-3 text-sm text-muted">Список пока пуст.</p>
         <div v-else class="grid gap-3">
           <div v-for="item in items" :key="item.id" class="item-overview border-b border-default pb-3 last:border-0">
-            <details class="item-edit-details">
-              <summary>
-                <ItemPhoto v-if="item.photoIds?.length" :item-id="item.id" :id="item.photoIds[0]!" :alt="`Фото вещи «${item.name}»`" />
-                <span class="item-edit-details__text" @click.stop="showItem(item)">
-                  <span class="item-edit-details__name">{{ item.name }}</span>
-                  <span v-if="item.details" class="item-edit-details__description">{{ item.details }}</span>
-                </span>
-                <span class="item-edit-details__action">Редактировать <span class="disclosure-arrow" aria-hidden="true"></span></span>
-              </summary>
-              <div class="grid gap-3 pb-3">
-                <div class="grid gap-1"><label :for="`item-name-${item.id}`" class="text-xs font-medium">Название</label><UInput :id="`item-name-${item.id}`" v-model="item.name" maxlength="200" /></div>
-                <div class="grid gap-1"><label :for="`item-details-${item.id}`" class="text-xs font-medium">Детали</label><UInput :id="`item-details-${item.id}`" v-model="item.details" maxlength="300" /></div>
-                <div v-if="item.photoIds?.length" class="flex flex-wrap gap-2" aria-label="Сохранённые фото вещи"><div v-for="photoId in item.photoIds" :key="photoId" class="grid justify-items-start gap-1"><ItemPhoto :item-id="item.id" :id="photoId" :alt="`Фото вещи «${item.name}»`" /><UButton size="xs" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItemPhoto(item.id, photoId)">Удалить фото вещи</UButton></div></div>
-                <div class="flex gap-2"><UButton size="sm" :loading="savingItemId === item.id" :disabled="savingItemId !== null" @click="saveItem(item)">Сохранить</UButton><UButton size="sm" color="error" variant="ghost" :disabled="savingItemId !== null" @click="deleteItem(item.id)">Удалить</UButton></div>
-              </div>
-            </details>
+            <PlaceItemCard :item="item" @view="openItem(item)" @edit="openItem(item, 'edit')" @request-delete="selectedItem = item; itemMode = 'confirmDelete'; itemDialog?.showModal()" />
           </div>
         </div>
         <form class="mt-4 grid gap-3 border-t border-default pt-4" @submit.prevent="addManualItem">
@@ -273,12 +279,29 @@ onBeforeUnmount(() => {
       <dialog ref="itemDialog" class="item-details-dialog" aria-label="Подробности о вещи">
         <article v-if="selectedItem" class="item-details-dialog__content">
           <button type="button" class="item-details-dialog__close" aria-label="Закрыть" @click="itemDialog?.close()">×</button>
+          <template v-if="itemMode === 'view'">
           <h2>{{ selectedItem.name }}</h2>
-          <p v-if="selectedItem.details">{{ selectedItem.details }}</p>
-          <p v-else class="text-sm text-muted">Подробности не добавлены.</p>
+          <p>{{ selectedItem.details || 'Подробности не добавлены.' }}</p>
           <div v-if="selectedItem.photoIds?.length" class="item-details-dialog__photos">
             <ItemPhoto v-for="photoId in selectedItem.photoIds" :key="photoId" :item-id="selectedItem.id" :id="photoId" :alt="`Фото вещи «${selectedItem.name}»`" />
           </div>
+          <UButton @click="openItem(selectedItem, 'edit')">Редактировать</UButton>
+          <UButton color="error" variant="ghost" @click="itemMode = 'confirmDelete'">Удалить</UButton>
+          </template>
+          <template v-else-if="itemMode === 'edit'">
+            <h2>Редактировать вещь</h2>
+            <UInput v-model="itemDraft.name" maxlength="200" aria-label="Название" />
+            <UTextarea v-model="itemDraft.details" maxlength="300" aria-label="Детали" />
+            <p v-if="itemsError" class="text-error" role="alert">{{ itemsError }}</p>
+            <UButton :loading="savingItemId === selectedItem.id" @click="saveItem">Сохранить</UButton>
+            <UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton>
+          </template>
+          <template v-else>
+            <h2>Удалить «{{ selectedItem.name }}»?</h2>
+            <p v-if="itemsError" class="text-error" role="alert">{{ itemsError }}</p>
+            <UButton color="error" :loading="deletingItem" @click="deleteItem">Удалить</UButton>
+            <UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton>
+          </template>
         </article>
       </dialog>
 
