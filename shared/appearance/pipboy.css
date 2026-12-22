@@ -456,6 +456,23 @@
   color: var(--pip-text);
   background: var(--pip-panel);
 }
+:root[data-theme="pipboy"] .item-details-dialog {
+  border: 1px solid var(--pip-border);
+  color: var(--pip-text) !important;
+  background: var(--pip-panel) !important;
+}
+:root[data-theme="pipboy"] .item-details-dialog__content { color: var(--pip-text); }
+:root[data-theme="pipboy"] .item-details-dialog__content label { color: var(--pip-muted); }
+:root[data-theme="pipboy"] .item-details-dialog__actions { justify-content: flex-end; }
+:root[data-theme="pipboy"] .item-details-dialog__actions > * { width: auto; }
+:root[data-theme="pipboy"] .item-details-dialog__content h2 { color: var(--pip-text); }
+:root[data-theme="pipboy"] .item-details-dialog__content p { color: var(--pip-muted); }
+:root[data-theme="pipboy"] .item-details-dialog__close {
+  border: 1px solid var(--pip-border);
+  color: var(--pip-amber);
+  background: #07180c;
+}
+:root[data-theme="pipboy"] .item-details-dialog__close:focus-visible { outline-color: var(--pip-amber); }
 :root[data-theme="pipboy"] .item-photo-dialog__close {
   border: 1px solid var(--pip-border);
   color: var(--pip-amber);
@@ -548,11 +565,3 @@
     animation-iteration-count: 1 !important;
   }
 }
-:root[data-theme="pipboy"] .item-details-dialog {
-  color: var(--pip-text) !important;
-  background: var(--pip-panel) !important;
-}
-:root[data-theme="pipboy"] .item-details-dialog__content { color: var(--pip-text); }
-:root[data-theme="pipboy"] .item-details-dialog__content label { color: var(--pip-muted); }
-:root[data-theme="pipboy"] .item-details-dialog__actions { justify-content: flex-end; }
-:root[data-theme="pipboy"] .item-details-dialog__actions > * { width: auto; }
