@@ -26,6 +26,13 @@ const storageWarning = ref<{ refresh: () => Promise<void> } | null>(null)
 const drafts = ref<EditableDraft[]>([])
 const manualName = ref('')
 const manualDetails = ref('')
+const selectedItem = ref<Item | null>(null)
+const itemDialog = ref<HTMLDialogElement | null>(null)
+
+function showItem(item: Item): void {
+  selectedItem.value = item
+  itemDialog.value?.showModal()
+}
 
 async function loadPlace(): Promise<void> {
   loading.value = true
@@ -219,7 +226,7 @@ onMounted(() => void loadPlace())
           <UButton color="error" variant="ghost" @click="deletePlace">Удалить коробку</UButton>
         </div>
         <details class="place-edit">
-          <summary>Изменить сведения о коробке</summary>
+          <summary><span>Изменить сведения о коробке</span><span class="disclosure-arrow" aria-hidden="true"></span></summary>
           <form class="form-grid" @submit.prevent="savePlace">
             <div class="form-stack">
               <label for="place-name">Название</label>
@@ -247,10 +254,12 @@ onMounted(() => void loadPlace())
         <div v-else class="item-editor-list">
           <div v-for="item in editableItems" :key="item.id" class="item-editor">
             <div class="item-editor__overview">
-              <div class="item-editor__summary">
+              <button type="button" class="item-editor__summary" @click="showItem(item)">
+                <ItemPhoto v-if="item.photoIds?.length" :item-id="item.id" :id="item.photoIds[0]!" :alt="`Фото вещи «${item.name}»`" />
                 <h3 class="item-editor__name">{{ item.name }}</h3>
                 <p v-if="item.details" class="item-editor__description">{{ item.details }}</p>
-              </div>
+                <span class="item-editor__more">Подробнее</span>
+              </button>
               <UButton
                 size="sm"
                 color="error"
@@ -261,7 +270,7 @@ onMounted(() => void loadPlace())
               >Удалить</UButton>
             </div>
             <details class="item-editor__edit">
-              <summary>Редактировать вещь</summary>
+              <summary><span>Редактировать вещь</span><span class="disclosure-arrow" aria-hidden="true"></span></summary>
               <div class="item-editor__fields">
                 <div class="form-stack">
                   <label :for="`item-name-${item.id}`">Название</label>
@@ -313,6 +322,18 @@ onMounted(() => void loadPlace())
           <UButton type="submit" :loading="savingItems" :disabled="savingItems || !manualName.trim()">Добавить вещь</UButton>
         </form>
       </section>
+
+      <dialog ref="itemDialog" class="item-details-dialog" aria-label="Подробности о вещи">
+        <article v-if="selectedItem" class="item-details-dialog__content">
+          <button type="button" class="item-details-dialog__close" aria-label="Закрыть" @click="itemDialog?.close()">×</button>
+          <h2>{{ selectedItem.name }}</h2>
+          <p v-if="selectedItem.details">{{ selectedItem.details }}</p>
+          <p v-else class="muted">Подробности не добавлены.</p>
+          <div v-if="selectedItem.photoIds?.length" class="item-details-dialog__photos">
+            <ItemPhoto v-for="photoId in selectedItem.photoIds" :key="photoId" :item-id="selectedItem.id" :id="photoId" :alt="`Фото вещи «${selectedItem.name}»`" previewable />
+          </div>
+        </article>
+      </dialog>
 
       <section class="panel" aria-labelledby="photos-heading">
         <div class="section-title-row">

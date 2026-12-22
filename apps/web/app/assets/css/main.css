@@ -74,6 +74,8 @@ input::placeholder, textarea::placeholder { color: #52635b; opacity: 1; }
 .place-create { padding: 1rem 1.25rem; }
 .place-create > summary, .place-edit > summary { display: flex; min-height: 44px; align-items: center; gap: .65rem; cursor: pointer; color: #174f3b; font-weight: 700; list-style: none; }
 .place-create > summary::-webkit-details-marker, .place-edit > summary::-webkit-details-marker { display: none; }
+.disclosure-arrow { display: inline-block; width: .55rem; height: .55rem; margin-left: auto; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-.15rem) rotate(45deg); transition: transform .15s ease; }
+details[open] > summary .disclosure-arrow { transform: translateY(.1rem) rotate(225deg); }
 .place-create__icon { display: grid; width: 1.6rem; height: 1.6rem; flex: none; place-items: center; border: 1px solid #8db7a1; border-radius: 50%; color: #176345; font-size: 1.15rem; line-height: 1; }
 .place-create[open] > summary { margin-bottom: .8rem; }
 .place-create:focus-within > summary, .place-edit:focus-within > summary { outline: 3px solid #176345; outline-offset: 3px; border-radius: .25rem; }
@@ -132,11 +134,14 @@ input::placeholder, textarea::placeholder { color: #52635b; opacity: 1; }
 .draft-row, .item-editor { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: .75rem; padding: .8rem 0; border-top: 1px solid #edf0ed; }
 .item-editor { grid-template-columns: minmax(0, 1fr); align-items: start; }
 .item-editor__overview { display: flex; min-width: 0; align-items: start; justify-content: space-between; gap: .75rem; }
-.item-editor__summary { min-width: 0; }
+.item-editor__summary { display: grid; min-width: 0; justify-items: start; gap: .35rem; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.item-editor__summary .photo-frame { width: 4.5rem; height: 4.5rem; min-height: 4.5rem; }
+.item-editor__more { color: #176345; font-size: .82rem; font-weight: 650; }
 .item-editor__name { margin: 0; color: #1c3e30; font-size: 1.03rem; letter-spacing: 0; overflow-wrap: anywhere; }
 .item-editor__description { margin: .2rem 0 0; color: #52635b; font-size: .9rem; line-height: 1.45; overflow-wrap: anywhere; }
 .item-editor__edit { min-width: 0; border-top: 1px solid #e6ece7; }
-.item-editor__edit > summary { display: flex; min-height: 44px; align-items: center; cursor: pointer; color: #176345; font-size: .9rem; font-weight: 650; }
+.item-editor__edit > summary { display: flex; min-height: 44px; align-items: center; gap: .5rem; cursor: pointer; color: #176345; font-size: .9rem; font-weight: 650; list-style: none; }
+.item-editor__edit > summary::-webkit-details-marker { display: none; }
 .item-editor__edit > summary:focus-visible { outline: 3px solid #176345; outline-offset: 3px; border-radius: .25rem; }
 .item-editor__fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(13rem, .55fr); align-items: start; gap: .75rem; }
 .item-editor__details { grid-column: 1 / -1; }
@@ -148,6 +153,12 @@ input::placeholder, textarea::placeholder { color: #52635b; opacity: 1; }
 .item-editor__photo { position: relative; width: 6rem; height: 6rem; }
 .item-editor__photo .photo-frame { width: 6rem; height: 6rem; min-height: 6rem; }
 .item-editor__photo .photo-frame img { max-height: none; object-fit: cover; }
+.item-details-dialog { position: fixed; inset: 0; width: min(92vw, 42rem); max-width: none; max-height: 88dvh; margin: auto; padding: 0; overflow: auto; border: 1px solid #cad6ce; border-radius: 1rem; color: var(--color-text); background: white; }
+.item-details-dialog::backdrop { background: rgb(13 23 18 / 68%); }
+.item-details-dialog__content { position: relative; display: grid; gap: .7rem; padding: 1.5rem; }
+.item-details-dialog__content h2, .item-details-dialog__content p { margin: 0; padding-right: 2rem; }
+.item-details-dialog__photos { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .6rem; }
+.item-details-dialog__close { position: absolute; top: .5rem; right: .6rem; width: 2.5rem; height: 2.5rem; border: 0; border-radius: 50%; background: #edf1ec; font-size: 1.5rem; cursor: pointer; }
 .item-editor__photo-delete { position: absolute; top: .2rem; right: .2rem; display: grid; width: 2.75rem; height: 2.75rem; place-items: center; padding: .35rem; border: 1px solid rgb(255 255 255 / 85%); border-radius: 50%; color: #a52c24; background: rgb(255 255 255 / 94%); box-shadow: 0 1px 5px rgb(0 0 0 / 22%); cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .12s ease; }
 .item-editor__photo-delete svg { width: 1.1rem; height: 1.1rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .item-editor__photo:hover .item-editor__photo-delete, .item-editor__photo:focus-within .item-editor__photo-delete { opacity: 1; pointer-events: auto; }

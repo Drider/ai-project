@@ -57,7 +57,7 @@ onMounted(() => void loadPlaces())
     <details class="panel place-create">
       <summary id="new-place-heading">
         <span class="place-create__icon" aria-hidden="true">+</span>
-        Добавить коробку
+        Добавить коробку <span class="disclosure-arrow" aria-hidden="true"></span>
       </summary>
       <form class="form-grid" @submit.prevent="createPlace">
         <div class="form-stack">

@@ -32,7 +32,14 @@ const cameraError = ref('')
 const photoError = ref('')
 const recognitionError = ref('')
 const itemsError = ref('')
+const selectedItem = ref<Item | null>(null)
+const itemDialog = ref<HTMLDialogElement | null>(null)
 let loadSequence = 0
+
+function showItem(item: Item): void {
+  selectedItem.value = item
+  itemDialog.value?.showModal()
+}
 
 async function loadPlace(): Promise<void> {
   const sequence = ++loadSequence
@@ -238,11 +245,12 @@ onBeforeUnmount(() => {
           <div v-for="item in items" :key="item.id" class="item-overview border-b border-default pb-3 last:border-0">
             <details class="item-edit-details">
               <summary>
-                <span class="item-edit-details__text">
+                <ItemPhoto v-if="item.photoIds?.length" :item-id="item.id" :id="item.photoIds[0]!" :alt="`Фото вещи «${item.name}»`" />
+                <span class="item-edit-details__text" @click.stop="showItem(item)">
                   <span class="item-edit-details__name">{{ item.name }}</span>
                   <span v-if="item.details" class="item-edit-details__description">{{ item.details }}</span>
                 </span>
-                <span class="item-edit-details__action">Редактировать</span>
+                <span class="item-edit-details__action">Редактировать <span class="disclosure-arrow" aria-hidden="true"></span></span>
               </summary>
               <div class="grid gap-3 pb-3">
                 <div class="grid gap-1"><label :for="`item-name-${item.id}`" class="text-xs font-medium">Название</label><UInput :id="`item-name-${item.id}`" v-model="item.name" maxlength="200" /></div>
@@ -261,6 +269,18 @@ onBeforeUnmount(() => {
           <UButton type="submit" :loading="savingItems" :disabled="savingItems || !manualName.trim()">Добавить вещь</UButton>
         </form>
       </UCard>
+
+      <dialog ref="itemDialog" class="item-details-dialog" aria-label="Подробности о вещи">
+        <article v-if="selectedItem" class="item-details-dialog__content">
+          <button type="button" class="item-details-dialog__close" aria-label="Закрыть" @click="itemDialog?.close()">×</button>
+          <h2>{{ selectedItem.name }}</h2>
+          <p v-if="selectedItem.details">{{ selectedItem.details }}</p>
+          <p v-else class="text-sm text-muted">Подробности не добавлены.</p>
+          <div v-if="selectedItem.photoIds?.length" class="item-details-dialog__photos">
+            <ItemPhoto v-for="photoId in selectedItem.photoIds" :key="photoId" :item-id="selectedItem.id" :id="photoId" :alt="`Фото вещи «${selectedItem.name}»`" />
+          </div>
+        </article>
+      </dialog>
 
       <UCard>
         <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
