@@ -1,5 +1,15 @@
 export default defineNuxtConfig({
   ssr: false,
+  app: {
+    head: {
+      style: [{
+        innerHTML: ':root[data-theme="pipboy"], :root[data-theme="pipboy"] body { background-color: #041008; }',
+      }],
+      script: [{
+        innerHTML: 'try { if (localStorage.getItem("gde-theme") === "pipboy") document.documentElement.dataset.theme = "pipboy" } catch {}',
+      }],
+    },
+  },
   devServer: { port: 3001 },
   modules: ['@nuxt/ui'],
   ui: { colorMode: false },
