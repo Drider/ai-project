@@ -52,6 +52,9 @@ input::placeholder, textarea::placeholder { color: #52635b; opacity: 1; }
 .brand { color: #174f3b; font-weight: 750; text-decoration: none; letter-spacing: -.02em; }
 .topbar nav { display: flex; gap: 1rem; }
 .topbar nav a { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; padding: .5rem .75rem; border-bottom: 2px solid transparent; border-radius: .35rem .35rem 0 0; color: #4b5e55; text-decoration: none; font-size: .95rem; transition: background-color .15s, border-color .15s, color .15s; }
+.topbar nav .app-nav-link, .mobile-navigation .app-nav-link { gap: .45rem; }
+.app-nav-link__icon { display: block; width: 1.15rem; height: 1.15rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.app-nav-link__label { line-height: 1.2; white-space: nowrap; }
 .topbar nav a[aria-current] { border-bottom-color: #176345; color: #174f3b; background: #edf7ee; font-weight: 650; }
 .topbar nav a:hover, .text-link:hover { color: #11734e; text-decoration: underline; }
 .page { width: min(100% - 2rem, 1060px); margin: 2rem auto 4rem; display: grid; gap: 1.25rem; }
@@ -160,7 +163,10 @@ input::placeholder, textarea::placeholder { color: #52635b; opacity: 1; }
     right: 0;
     bottom: 0;
     left: 0;
-    justify-content: space-around;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    justify-content: space-between;
     gap: .35rem;
     min-height: calc(4rem + env(safe-area-inset-bottom));
     padding: .3rem .55rem calc(.3rem + env(safe-area-inset-bottom));
@@ -168,7 +174,20 @@ input::placeholder, textarea::placeholder { color: #52635b; opacity: 1; }
     background: rgb(255 255 255 / 98%);
     box-shadow: 0 -4px 20px rgb(27 49 36 / 9%);
   }
-  .topbar nav a, .mobile-navigation a { min-height: 44px; flex: 1 1 0; padding: .4rem .3rem; border: 1px solid transparent; border-radius: .55rem; font-size: .88rem; }
+  .topbar nav a, .mobile-navigation a {
+    min-width: 0;
+    min-height: 56px;
+    width: 0;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: .15rem;
+    padding: .3rem .2rem;
+    border: 1px solid transparent;
+    border-radius: .55rem;
+    font-size: .74rem;
+  }
+  .topbar nav .app-nav-link, .mobile-navigation .app-nav-link { gap: .15rem; }
+  .app-nav-link__icon { width: 1.25rem; height: 1.25rem; }
   .topbar nav a[aria-current], .mobile-navigation a[aria-current] { border-color: #c8dacd; border-bottom-color: #176345; background: #edf7ee; }
   .app-shell--web, .app-shell--mobile { padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
 }
