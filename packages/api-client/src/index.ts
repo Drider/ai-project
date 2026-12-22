@@ -93,6 +93,7 @@ export interface ApiClient {
   decidePhotoItemAction(actionId: string, decision: 'confirm' | 'reject', conversationId?: string): Promise<PhotoItemActionView>
   getPhotoItemAction(actionId: string, conversationId?: string): Promise<PhotoItemActionView>
   loadItemPhoto(itemId: number, photoId: number): Promise<Blob>
+  uploadItemPhoto(itemId: number, photo: Blob): Promise<Item>
   deleteItemPhoto(itemId: number, photoId: number): Promise<void>
 }
 
@@ -306,6 +307,12 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     },
 
     loadItemPhoto: (itemId, photoId) => blob(() => authorizedFetch(`${baseUrl}/api/items/${itemId}/photos/${photoId}/file`, { cache: 'no-store' })),
+
+    async uploadItemPhoto(itemId, photo) {
+      const form = new FormData()
+      form.set('file', photo)
+      return json(() => authorizedFetch(`${baseUrl}/api/items/${itemId}/photos`, { method: 'POST', body: form }))
+    },
 
     deleteItemPhoto: (itemId, photoId) => empty(() => authorizedFetch(`${baseUrl}/api/items/${itemId}/photos/${photoId}`, { method: 'DELETE' })),
   }

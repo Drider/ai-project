@@ -34,6 +34,7 @@ export interface Store {
   getPlacePhotoFiles(placeId: number, photoIds: number[]): string[] | null
   getItemPhotoFiles(itemId: number, photoIds?: number[]): string[] | null
   getItemPhotoFile(itemId: number, photoId: number): string | null
+  addItemPhoto(itemId: number, fileName: string): Item | null
   deleteItemPhoto(itemId: number, photoId: number): string | null
   deletePhoto(id: number): string | null
   addItems(placeId: number, items: ItemInput[]): Item[] | null
@@ -176,6 +177,14 @@ export function createStore(db: Database.Database, onChanged?: (changes: Invento
     getItemPhotoFile(itemId, photoId) {
       const row = db.prepare('SELECT file_name FROM item_photos WHERE item_id=? AND id=?').get(itemId, photoId) as { file_name: string } | undefined
       return row?.file_name ?? null
+    },
+
+    addItemPhoto(itemId, fileName) {
+      return db.transaction(() => {
+        if (!db.prepare('SELECT 1 FROM items WHERE id=?').get(itemId)) return null
+        db.prepare('INSERT INTO item_photos (item_id, file_name) VALUES (?, ?)').run(itemId, fileName)
+        return getItem(itemId)
+      })()
     },
 
     deleteItemPhoto(itemId, photoId) {

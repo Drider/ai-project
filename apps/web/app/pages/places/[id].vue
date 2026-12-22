@@ -17,6 +17,8 @@ const savingPlace = ref(false)
 const recognizing = ref(false)
 const savingItems = ref(false)
 const savingItemId = ref<number | null>(null)
+const uploadingItemPhoto = ref(false)
+const itemPhotoInput = ref<HTMLInputElement | null>(null)
 const pageError = ref('')
 const placeError = ref('')
 const photoError = ref('')
@@ -210,6 +212,26 @@ async function deleteItemPhoto(itemId: number, photoId: number): Promise<void> {
   }
 }
 
+async function uploadItemPhoto(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const item = selectedItem.value
+  input.value = ''
+  if (!file || !item || uploadingItemPhoto.value) return
+  uploadingItemPhoto.value = true
+  itemsError.value = ''
+  try {
+    const updated = await $api.uploadItemPhoto(item.id, file)
+    if (place.value) place.value.items = replaceItemById(place.value.items, updated)
+    selectedItem.value = updated
+    await storageWarning.value?.refresh()
+  } catch (error) {
+    itemsError.value = error instanceof ApiRequestError ? error.message : 'Не удалось загрузить фото вещи.'
+  } finally {
+    uploadingItemPhoto.value = false
+  }
+}
+
 async function deletePlace(): Promise<void> {
   if (!place.value) return
   const confirmed = window.confirm(`Удалить «${place.value.name}», вещи и фото? Вернуть их не получится.`)
@@ -311,6 +333,11 @@ onMounted(() => void loadPlace())
             <label :for="`item-name-${selectedItem.id}`">Название</label><UInput :id="`item-name-${selectedItem.id}`" v-model="itemDraft.name" maxlength="200" required />
             <label for="item-place">Перенести в</label><select id="item-place" v-model.number="itemDraft.placeId" class="native-select"><option v-for="option in places" :key="option.id" :value="option.id">{{ option.name }}</option></select>
             <label for="item-details">Детали</label><textarea id="item-details" v-model="itemDraft.details" class="native-textarea" maxlength="300" rows="3" />
+            <div class="item-editor__photos">
+              <ItemPhoto v-for="photoId in selectedItem.photoIds" :key="photoId" :item-id="selectedItem.id" :id="photoId" :alt="`Фото вещи «${selectedItem.name}»`" previewable />
+              <input ref="itemPhotoInput" type="file" accept="image/jpeg,image/png,image/webp" hidden @change="uploadItemPhoto">
+              <UButton type="button" variant="outline" :loading="uploadingItemPhoto" :disabled="uploadingItemPhoto || savingItemId !== null" @click="itemPhotoInput?.click()">Добавить фото</UButton>
+            </div>
             <p v-if="itemsError" class="error-text" role="alert">{{ itemsError }}</p>
             <div class="item-details-dialog__actions"><UButton :loading="savingItemId === selectedItem.id" :disabled="savingItemId !== null || !itemDraft.name.trim()" @click="saveItem">Сохранить</UButton><UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton></div>
           </template>
