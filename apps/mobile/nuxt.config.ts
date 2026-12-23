@@ -1,5 +1,6 @@
 export default defineNuxtConfig({
   ssr: false,
+  app: { head: { link: [{ rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }] } },
   modules: ['@nuxt/ui'],
   ui: { colorMode: false },
   css: ['~/assets/css/main.css'],

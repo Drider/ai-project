@@ -3,7 +3,7 @@
     <div class="app-shell app-shell--web">
       <header v-if="$route.path !== '/token'" class="topbar">
         <div class="app-shell__identity">
-          <NuxtLink to="/" class="brand">Где что лежит</NuxtLink>
+          <NuxtLink to="/" class="brand"><img class="brand__mark" src="/logo.svg" alt="" />Где что лежит</NuxtLink>
           <ThemeToggle :state="appearance.state.value" @choose="appearance.choose" />
         </div>
         <nav aria-label="Главная навигация">

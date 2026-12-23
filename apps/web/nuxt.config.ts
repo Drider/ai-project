@@ -2,6 +2,7 @@ export default defineNuxtConfig({
   ssr: false,
   app: {
     head: {
+      link: [{ rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
       style: [{
         innerHTML: ':root[data-theme="pipboy"], :root[data-theme="pipboy"] body { background-color: #041008; }',
       }],

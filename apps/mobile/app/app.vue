@@ -47,7 +47,7 @@ onBeforeUnmount(() => void restoredListener?.remove())
     <div class="app-shell app-shell--mobile">
       <header v-if="$route.path !== '/token'" class="mobile-topbar">
         <div class="app-shell__identity">
-          <NuxtLink to="/" class="font-semibold text-primary no-underline">Где что лежит</NuxtLink>
+          <NuxtLink to="/" class="brand"><img class="brand__mark" src="/logo.svg" alt="" />Где что лежит</NuxtLink>
           <ThemeToggle :state="appearance.state.value" @choose="appearance.choose" />
         </div>
         <nav class="mobile-navigation" aria-label="Главная навигация">

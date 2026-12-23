@@ -49,7 +49,8 @@ input::placeholder, textarea::placeholder { color: #52635b; opacity: 1; }
 .focus-visible\:outline-primary\/25:focus-visible { outline-color: #176345 !important; }
 
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem max(1.25rem, calc((100vw - 1060px) / 2)); border-bottom: 1px solid #e1e8e2; background: #fff; }
-.brand { color: #174f3b; font-weight: 750; text-decoration: none; letter-spacing: -.02em; }
+.brand { display: inline-flex; align-items: center; gap: .55rem; color: #174f3b; font-weight: 750; text-decoration: none; letter-spacing: -.02em; }
+.brand__mark { display: block; width: 2rem; height: 2rem; flex: none; }
 .topbar nav { display: flex; gap: 1rem; }
 .topbar nav a { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; padding: .5rem .75rem; border-bottom: 2px solid transparent; border-radius: .35rem .35rem 0 0; color: #4b5e55; text-decoration: none; font-size: .95rem; transition: background-color .15s, border-color .15s, color .15s; }
 .topbar nav .app-nav-link, .mobile-navigation .app-nav-link { gap: .45rem; }
