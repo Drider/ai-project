@@ -42,16 +42,24 @@ function openItem(item: Item, mode: 'view' | 'edit' = 'view'): void {
   itemDialog.value?.showModal()
 }
 
-function requestItemDelete(from: 'card' | 'view' = 'card'): void {
-  if (!selectedItem.value) return
+function requestItemDelete(item: Item, from: 'card' | 'view' = 'card'): void {
+  selectedItem.value = item
+  itemsError.value = ''
   itemMode.value = 'confirmDelete'
   itemDeleteReturnMode.value = from === 'view' ? 'view' : 'closed'
+  if (!itemDialog.value?.open) itemDialog.value?.showModal()
+  void nextTick(() => itemDialog.value?.querySelector<HTMLButtonElement>('[data-item-delete-cancel]')?.focus())
 }
 const itemDeleteReturnMode = ref<'view' | 'closed'>('closed')
 
 function cancelItemDelete(): void {
+  if (deletingItem.value) return
   if (itemDeleteReturnMode.value === 'view') itemMode.value = 'view'
   else itemDialog.value?.close()
+}
+
+function preventDeleteDialogClose(event: Event): void {
+  if (deletingItem.value) event.preventDefault()
 }
 
 async function loadPlace(): Promise<void> {
@@ -187,11 +195,12 @@ async function saveItem(): Promise<void> {
 async function confirmItemDelete(): Promise<void> {
   const item = selectedItem.value
   if (!item || deletingItem.value) return
+  const itemId = item.id
   deletingItem.value = true
   itemsError.value = ''
   try {
-    await $api.deleteItem(item.id)
-    if (place.value) place.value.items = removeItemById(place.value.items, item.id)
+    await $api.deleteItem(itemId)
+    if (place.value) place.value.items = removeItemById(place.value.items, itemId)
     itemDialog.value?.close()
   } catch (error) {
     itemsError.value = error instanceof ApiRequestError ? error.message : 'Не удалось удалить вещь.'
@@ -298,7 +307,7 @@ onMounted(() => void loadPlace())
         <h2 id="items-heading">Вещи в коробке</h2>
         <p v-if="!place.items.length" class="empty-state">Список пока пуст.</p>
         <div v-else class="place-item-list">
-          <PlaceItemCard v-for="item in place.items" :key="item.id" :item="item" @view="openItem(item)" @edit="openItem(item, 'edit')" @request-delete="selectedItem = item; requestItemDelete()" />
+          <PlaceItemCard v-for="item in place.items" :key="item.id" :item="item" @view="openItem(item)" @edit="openItem(item, 'edit')" @request-delete="requestItemDelete(item)" />
         </div>
 
         <form class="manual-item-form" @submit.prevent="addManualItem">
@@ -316,9 +325,9 @@ onMounted(() => void loadPlace())
         </form>
       </section>
 
-      <dialog ref="itemDialog" class="item-details-dialog" aria-label="Вещь">
+      <dialog ref="itemDialog" class="item-details-dialog" aria-label="Вещь" @cancel="preventDeleteDialogClose">
         <article v-if="selectedItem" class="item-details-dialog__content">
-          <button type="button" class="item-details-dialog__close" aria-label="Закрыть" @click="itemDialog?.close()">×</button>
+          <button type="button" class="item-details-dialog__close" aria-label="Закрыть" :disabled="deletingItem" @click="itemDialog?.close()">×</button>
           <template v-if="itemMode === 'view'">
             <h2>{{ selectedItem.name }}</h2>
             <p>{{ selectedItem.details || 'Подробности не добавлены.' }}</p>
@@ -326,7 +335,7 @@ onMounted(() => void loadPlace())
             <ItemPhoto v-for="photoId in selectedItem.photoIds" :key="photoId" :item-id="selectedItem.id" :id="photoId" :alt="`Фото вещи «${selectedItem.name}»`" previewable />
             </div>
             <div v-if="selectedItem.photoIds?.length" class="item-editor__photos"><button v-for="photoId in selectedItem.photoIds" :key="photoId" type="button" @click="deleteItemPhoto(selectedItem!.id, photoId)">Удалить фото</button></div>
-            <div class="item-details-dialog__actions"><UButton @click="openItem(selectedItem!, 'edit')">Редактировать</UButton><UButton color="error" variant="ghost" @click="requestItemDelete('view')">Удалить</UButton></div>
+            <div class="item-details-dialog__actions"><UButton @click="openItem(selectedItem!, 'edit')">Редактировать</UButton><UButton color="error" variant="ghost" @click="requestItemDelete(selectedItem!, 'view')">Удалить</UButton></div>
           </template>
           <template v-else-if="itemMode === 'edit'">
             <h2>Редактировать вещь</h2>
@@ -345,7 +354,7 @@ onMounted(() => void loadPlace())
             <h2>Удалить «{{ selectedItem.name }}»?</h2>
             <p>Это действие нельзя отменить.</p>
             <p v-if="itemsError" class="error-text" role="alert">{{ itemsError }}</p>
-            <div class="item-details-dialog__actions"><UButton color="error" :loading="deletingItem" :disabled="deletingItem" @click="confirmItemDelete">Удалить</UButton><UButton variant="ghost" :disabled="deletingItem" @click="cancelItemDelete">Отмена</UButton></div>
+            <div class="item-details-dialog__actions"><UButton color="error" :loading="deletingItem" :disabled="deletingItem" @click="confirmItemDelete">Удалить</UButton><UButton variant="ghost" :disabled="deletingItem" data-item-delete-cancel @click="cancelItemDelete">Отмена</UButton></div>
           </template>
         </article>
       </dialog>

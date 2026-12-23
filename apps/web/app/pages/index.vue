@@ -58,7 +58,6 @@ async function ask(): Promise<void> {
 .search-panel :deep(.photo-search) {
   padding: 1rem 0 0;
   border: 0;
-  border-top: 1px solid #dfe9df;
   border-radius: 0;
   background: transparent;
 }

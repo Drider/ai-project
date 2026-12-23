@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ApiRequestError, removePhotoFromItemById, replaceItemById, selectRecentPhotoIds } from '@gde/api-client'
+import { ApiRequestError, removeItemById, removePhotoFromItemById, replaceItemById, selectRecentPhotoIds } from '@gde/api-client'
 import type { Item, ItemInput, PlaceDetails } from '@gde/contracts'
 import { takePhoto } from '../../utils/camera'
 import { uploadPendingPhoto as uploadPendingPhotoState } from '../../utils/pending-photo'
@@ -52,6 +52,27 @@ function openItem(item: Item, mode: 'view' | 'edit' = 'view'): void {
   itemMode.value = mode
   if (mode === 'edit') Object.assign(itemDraft, { name: item.name, details: item.details ?? '' })
   itemDialog.value?.showModal()
+}
+
+function requestItemDelete(item: Item, from: 'card' | 'view' = 'card'): void {
+  selectedItem.value = item
+  itemMode.value = 'confirmDelete'
+  itemDeleteReturnMode.value = from === 'view' ? 'view' : 'closed'
+  itemsError.value = ''
+  if (!itemDialog.value?.open) itemDialog.value?.showModal()
+  void nextTick(() => itemDialog.value?.querySelector<HTMLButtonElement>('[data-item-delete-cancel]')?.focus())
+}
+
+const itemDeleteReturnMode = ref<'view' | 'closed'>('closed')
+
+function cancelItemDelete(): void {
+  if (deletingItem.value) return
+  if (itemDeleteReturnMode.value === 'view') itemMode.value = 'view'
+  else itemDialog.value?.close()
+}
+
+function preventDeleteDialogClose(event: Event): void {
+  if (deletingItem.value) event.preventDefault()
 }
 
 async function loadPlace(): Promise<void> {
@@ -187,14 +208,16 @@ async function saveItem(): Promise<void> {
   }
 }
 
-async function deleteItem(): Promise<void> {
-  if (!selectedItem.value || deletingItem.value) return
+async function confirmItemDelete(): Promise<void> {
+  const item = selectedItem.value
+  if (!item || deletingItem.value) return
+  const itemId = item.id
   deletingItem.value = true
   itemsError.value = ''
   try {
-    await $api.deleteItem(selectedItem.value.id)
-    items.value = items.value.filter((item) => item.id !== selectedItem.value?.id)
-    if (place.value) place.value.items = place.value.items.filter((item) => item.id !== selectedItem.value?.id)
+    await $api.deleteItem(itemId)
+    items.value = removeItemById(items.value, itemId)
+    if (place.value) place.value.items = removeItemById(place.value.items, itemId)
     itemDialog.value?.close()
   } catch (error) {
     itemsError.value = error instanceof ApiRequestError ? error.message : 'Не удалось удалить вещь.'
@@ -287,7 +310,7 @@ onBeforeUnmount(() => {
         <p v-if="items.length === 0" class="rounded-xl bg-elevated p-3 text-sm text-muted">Список пока пуст.</p>
         <div v-else class="grid gap-3">
           <div v-for="item in items" :key="item.id" class="item-overview border-b border-default pb-3 last:border-0">
-            <PlaceItemCard :item="item" @view="openItem(item)" @edit="openItem(item, 'edit')" @request-delete="selectedItem = item; itemMode = 'confirmDelete'; itemDialog?.showModal()" />
+            <PlaceItemCard :item="item" @view="openItem(item)" @edit="openItem(item, 'edit')" @request-delete="requestItemDelete(item)" />
           </div>
         </div>
         <form class="mt-4 grid gap-3 border-t border-default pt-4" @submit.prevent="addManualItem">
@@ -299,16 +322,16 @@ onBeforeUnmount(() => {
         </form>
       </UCard>
 
-      <dialog ref="itemDialog" class="item-details-dialog" aria-label="Подробности о вещи">
+      <dialog ref="itemDialog" class="item-details-dialog" aria-label="Подробности о вещи" @cancel="preventDeleteDialogClose">
         <article v-if="selectedItem" class="item-details-dialog__content">
-          <button type="button" class="item-details-dialog__close" aria-label="Закрыть" @click="itemDialog?.close()">×</button>
+          <button type="button" class="item-details-dialog__close" aria-label="Закрыть" :disabled="deletingItem" @click="itemDialog?.close()">×</button>
           <template v-if="itemMode === 'view'">
           <h2>{{ selectedItem.name }}</h2>
           <p>{{ selectedItem.details || 'Подробности не добавлены.' }}</p>
           <div v-if="selectedItem.photoIds?.length" class="item-details-dialog__photos">
             <ItemPhoto v-for="photoId in selectedItem.photoIds" :key="photoId" :item-id="selectedItem.id" :id="photoId" :alt="`Фото вещи «${selectedItem.name}»`" />
           </div>
-          <div class="item-details-dialog__actions"><UButton @click="openItem(selectedItem, 'edit')">Редактировать</UButton><UButton color="error" variant="ghost" @click="itemMode = 'confirmDelete'">Удалить</UButton></div>
+          <div class="item-details-dialog__actions"><UButton @click="openItem(selectedItem, 'edit')">Редактировать</UButton><UButton color="error" variant="ghost" @click="requestItemDelete(selectedItem, 'view')">Удалить</UButton></div>
           </template>
           <template v-else-if="itemMode === 'edit'">
             <h2>Редактировать вещь</h2>
@@ -325,7 +348,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <h2>Удалить «{{ selectedItem.name }}»?</h2>
             <p v-if="itemsError" class="text-error" role="alert">{{ itemsError }}</p>
-            <div class="item-details-dialog__actions"><UButton color="error" :loading="deletingItem" @click="deleteItem">Удалить</UButton><UButton variant="ghost" @click="itemMode = 'view'">Отмена</UButton></div>
+            <div class="item-details-dialog__actions"><UButton color="error" :loading="deletingItem" :disabled="deletingItem" @click="confirmItemDelete">Удалить</UButton><UButton variant="ghost" :disabled="deletingItem" data-item-delete-cancel @click="cancelItemDelete">Отмена</UButton></div>
           </template>
         </article>
       </dialog>

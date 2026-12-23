@@ -1,10 +1,16 @@
 import { App } from '@capacitor/app'
-import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { createThemeSession } from '@gde/api-client'
 import type { Theme } from '@gde/contracts'
 import type { ThemeState } from '@gde/api-client'
 
 const THEME_KEY = 'gde-theme'
+
+interface AppAppearancePlugin {
+  setTheme(options: { theme: Theme }): Promise<void>
+}
+
+const appAppearance = registerPlugin<AppAppearancePlugin>('AppAppearance')
 
 export function useAppearance() {
   const { $api } = useNuxtApp()
@@ -19,6 +25,9 @@ export function useAppearance() {
     if (!import.meta.client) return
     if (theme === 'pipboy') document.documentElement.dataset.theme = theme
     else delete document.documentElement.dataset.theme
+    if (Capacitor.getPlatform() === 'android') {
+      void appAppearance.setTheme({ theme }).catch(() => undefined)
+    }
   }
 
   function readCachedTheme(): Theme {
